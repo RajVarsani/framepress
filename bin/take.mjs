@@ -1,6 +1,11 @@
 // Takes: a short script of steps whose camera cues can wait on what the page shows.
 // Runs inside the frame-stepped clock, so a cue that waits on state starts on the
 // exact frame the state first appears.
+//
+// Motion is modelled on per-frame tracks of public Screen Studio exports (see the
+// Framepress motion notes): the real mouse follows a human raw path, the drawn cursor
+// is that path through a spring, and the camera only retargets on script cues or when
+// the cursor heads out of a dead zone.
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -10,7 +15,7 @@ const seconds = s => { const m = /^([\d.]+)(ms|s)$/.exec(s); if (!m) throw Error
 export async function parseTake(file) {
   const text = await readFile(file, 'utf8');
   const base = dirname(resolve(file));
-  const take = { url: undefined, width: 1280, height: 720, scale: 1, fps: 60, cursor: undefined, output: undefined, backdrop: 'steel', steps: [] };
+  const take = { url: undefined, width: 1280, height: 720, scale: 1, fps: 60, cursor: undefined, output: undefined, backdrop: 'steel', fit: null, style: null, seed: 1, steps: [] };
   text.split('\n').forEach((raw, index) => {
     const line = raw.trim(), n = index + 1;
     if (!line || line.startsWith('# ') || line === '#') return;
@@ -19,18 +24,22 @@ export async function parseTake(file) {
     if ((m = /^open (\S+)$/.exec(line))) take.url = /^[a-z]+:/.test(m[1]) ? m[1] : pathToFileURL(resolve(base, m[1])).href;
     else if ((m = /^viewport (\d+)x(\d+)(?: scale ([\d.]+))?$/.exec(line))) Object.assign(take, { width: +m[1], height: +m[2], scale: m[3] ? +m[3] : 1 });
     else if ((m = /^fps (\d+)$/.exec(line))) take.fps = +m[1];
+    else if ((m = /^seed (\d+)$/.exec(line))) take.seed = +m[1];
     else if ((m = /^cursor (\S+)$/.exec(line))) take.cursor = resolve(base, m[1]);
     else if ((m = /^output (\d+)x(\d+)$/.exec(line))) take.output = [+m[1], +m[2]];
-    else if ((m = /^backdrop (steel|none)$/.exec(line))) take.backdrop = m[1];
+    else if ((m = /^backdrop (steel|none|cobalt|#[0-9a-fA-F]{6})$/.exec(line))) take.backdrop = m[1];
+    // The window shows only this element plus padding, so the app fills the window.
+    else if ((m = /^style "(.*)"$/.exec(line))) take.style = (take.style ?? '') + m[1];
+    else if ((m = /^fit (.+?)(?: pad (\d+))?$/.exec(line))) take.fit = { selector: m[1], pad: m[2] ? +m[2] : 12 };
     else if ((m = /^caption "(.*)"(?: for (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'caption', text: m[1], over: m[2] ? seconds(m[2]) : 1.6 });
-    else if ((m = /^camera (?:on (.+?)(?: pad (\d+))?|(wide))(?: over (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'camera', selector: m[1], pad: m[2] ? +m[2] : 24, over: m[4] ? seconds(m[4]) : 0 });
+    else if ((m = /^camera (?:on (.+?)(?: pad (\d+))?|(wide))(?: over (\S+))?(?: after (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'camera', selector: m[1], pad: m[2] ? +m[2] : 24, over: m[4] ? seconds(m[4]) : null, after: m[5] ? seconds(m[5]) : 0 });
     else if ((m = /^type (\S+) on (.+)$/.exec(line))) take.steps.push({ n, line, kind: 'type', text: m[1], selector: m[2] });
     else if ((m = /^click (.+)$/.exec(line))) take.steps.push({ n, line, kind: 'type', text: null, selector: m[1] });
-    else if ((m = /^hold (.+?)(?: for (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'hold', selector: m[1], for: m[2] ? seconds(m[2]) : 0 });
+    else if ((m = /^hold (.+?)(?: at ([\d.]+))?(?: for (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'hold', selector: m[1], at: m[2] ? +m[2] : null, for: m[3] ? seconds(m[3]) : 0 });
     else if (line === 'release') take.steps.push({ n, line, kind: 'release' });
     else if ((m = /^pause (\S+)$/.exec(line))) take.steps.push({ n, line, kind: 'pause', over: seconds(m[1]) });
     else if ((m = /^wait until (?:js (.+?)|(.+?) reads "(.*)")(?: timeout (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'wait', js: m[1], selector: m[2], reads: m[3], timeout: m[4] ? seconds(m[4]) : 15 });
-    else fail('Unknown step. Steps: open, viewport, output, backdrop, fps, cursor, caption, camera on/wide, type ... on, click, hold [for], release, wait until, pause.');
+    else fail('Unknown step. Steps: open, viewport, fit, output, backdrop, fps, seed, cursor, style, caption, camera on A [+ B] [pad] [over] [after], type ... on, click, hold [at] [for], release, wait until, pause.');
   });
   if (!take.url) throw Error('A take needs an "open <url or path>" line.');
   take.output ??= [take.width, take.height];
@@ -38,76 +47,149 @@ export async function parseTake(file) {
   return take;
 }
 
-const smoother = t => t * t * t * (10 + t * (-15 + 6 * t));
+// Measured on Screen Studio exports (motion notes, Nov 29):
+// Camera: one spring for zoom in, zoom out and pans; k 53.5 to 55.9, zeta 1.09 to 1.11,
+// 10 to 90% in 533 ms, within 2% at 0.94 s. omega times the 2% settle time is 6.97.
+export const SPRING = { zeta: 1.1, settle: 0.94, omegaSettle: 6.97 };
+// Cursor: raw minimum-jerk move, then a spring. hrje omega 9.7 zeta 0.84; hero-rec 13.7, 0.93.
+export const CURSOR = { omega: 13, zeta: 0.9, arc: 0.025, fittsA: 0, fittsB: 0.24, jitter: 0.1, tipTolerance: 2 };
+// Press: Screen Studio shrinks over about 200 ms and recovers over 170 ms. Depth stays at
+// Raj's approved 0.93. omega 16 (critically damped) gives 10 to 90% in about 210 ms.
+export const PRESS = { depth: 0.93, omega: 16, hold: 0.16 };
+// Follow: no continuous follow; pan only when the cursor heads past 0.65 of the half-view,
+// landing it at 0.3 (measured trigger 0.6 to 0.7, landing 0.2 to 0.4).
+export const FOLLOW = { trigger: 0.65, land: 0.3 };
+const MAX_ZOOM = 2, SUB = 16, SHUTTER = 0.75, CURSOR_SHUTTER = 0.4;
 const REST_ANGLE = -135 - Math.atan2(120 - 178, (360 - 300) - (360 - 149)) * 180 / Math.PI;
-// Camera spring, fitted to public Screen Studio exports: k 55, c 16.4 per second, so
-// zeta 1.1 (no overshoot) and settled within 2% after 0.94 s. "over" rescales omega so
-// the 2% settle time equals it; omega times that settle time is 6.97 for zeta 1.1.
-export const SPRING = { zeta: 1.1, settle: 6.97 };
-// Shutter as a fraction of the frame: camera 0.75 (best fit to blurred zoom frames),
-// cursor smear 0.4 of its per-frame travel (measured on the same exports).
-const MAX_ZOOM = 2, SUB = 16, SHUTTER = 0.75, CURSOR_SHUTTER = 0.4, CURSOR_ZOOM = 1;
+const minJerk = u => u <= 0 ? 0 : u >= 1 ? 1 : u * u * u * (10 + u * (-15 + 6 * u));
+const mulberry32 = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 
 export async function createTakeRunner(page, take, studio) {
-  const { fps, width, height, steps } = take;
+  const { fps, steps } = take;
   const L = studio.layout;
-  const log = [];
+  const rand = mulberry32(take.seed * 9973 + 7);
+  const jit = (v, f = CURSOR.jitter) => v * (1 + (rand() * 2 - 1) * f);
+  const log = [], track = [];
   let index = 0, state = null, done = false;
-  const wide = { lz: 0, x: L.W / 2, y: L.H / 2 };
-  const cam = { ...wide, vlz: 0, vx: 0, vy: 0 };
-  let goal = { ...wide }, omega = SPRING.settle / 0.94;
-  let mouse = { x: width * .82, y: height * .9, down: false }, angle = REST_ANGLE, prevX = mouse.x, press = 1;
-  let prev = null; const captions = [];
-  await page.mouse.move(mouse.x, mouse.y);
-  const box = async selector => {
+  const wide = { z: 1, x: L.W / 2, y: L.H / 2 };
+  // The spring acts on linear scale: one zeta (1.1) fits both zoom in and zoom out there,
+  // while log scale would need 1.24 in and 1.01 out (motion notes, svar.py).
+  const cam = { ...wide, vz: 0, vx: 0, vy: 0 };
+  let goal = { ...wide }, omega = SPRING.omegaSettle / SPRING.settle;
+  const pendingCams = [];
+  // raw: where the real mouse is. drawn: what the viewer sees, the raw path through a spring.
+  const C = take.clip ?? { x: 0, y: 0, width: take.width, height: take.height };
+  const start = { x: C.x + C.width * .86, y: C.y + C.height * .93 };
+  const raw = { ...start, down: false }, rawPrev = { ...start };
+  const drawn = { x: start.x, y: start.y, vx: 0, vy: 0 };
+  let angle = REST_ANGLE, press = 1, pressV = 0, prevDrawnX = start.x;
+  let subs = [], captions = [];
+  await page.mouse.move(raw.x, raw.y);
+  const box1 = async selector => {
     const b = await page.locator(selector).first().boundingBox({ timeout: 2000 }).catch(() => null);
     if (!b) throw Error(`No visible element for "${selector}"`);
     return b;
   };
-  // Fit the padded element to the output, then keep the view inside the window when it fits.
+  // "A + B" frames the union of both elements.
+  const box = async selector => {
+    const bs = await Promise.all(selector.split(' + ').map(s => box1(s.trim())));
+    const x = Math.min(...bs.map(b => b.x)), y = Math.min(...bs.map(b => b.y));
+    return { x, y, width: Math.max(...bs.map(b => b.x + b.width)) - x, height: Math.max(...bs.map(b => b.y + b.height)) - y };
+  };
+  let framed = null;
+  const clampView = (cx, cy, z) => {
+    const clamp = (c, half, lo, hi) => half * 2 <= hi - lo ? Math.min(hi - half, Math.max(lo + half, c)) : (lo + hi) / 2;
+    return { x: z <= 1.0001 ? L.W / 2 : clamp(cx, L.W / z / 2, L.win.x, L.win.x + L.win.w), y: z <= 1.0001 ? L.H / 2 : clamp(cy, L.H / z / 2, L.win.y, L.win.y + L.win.h) };
+  };
+  // Fit the padded element to the output, then keep the view inside the window.
+  // Then nudge the zoom in (up to 12%) until no button is sliced by a view edge: edges
+  // land in the gaps between rows. Tall pills (height over twice width) cannot be avoided.
   const shot = async (selector, pad) => {
-    if (!selector) return { ...wide };
+    if (!selector) return { ...wide, rect: null };
     const b = await box(selector), p = studio.toComposite(b.x - pad, b.y - pad), w = (b.width + pad * 2) * L.s0, h = (b.height + pad * 2) * L.s0;
-    // Screen Studio exports top out at 2x (measured 1.75 to 2.0); deeper zooms read as a crop.
-    const z = Math.max(1, Math.min(MAX_ZOOM, L.W / w, L.H / h));
-    const clamp = (c, half, lo, hi) => half * 2 <= hi - lo ? Math.min(hi - half, Math.max(lo + half, c)) : Math.min(L.W, Math.max(0, c));
-    const x = clamp(p.x + w / 2, L.W / z / 2, L.win.x, L.win.x + L.win.w);
-    const y = clamp(p.y + h / 2, L.H / z / 2, L.win.y, L.win.y + L.win.h);
-    return { lz: Math.log(z), x: z === 1 ? L.W / 2 : x, y: z === 1 ? L.H / 2 : y };
+    const z0 = Math.max(1, Math.min(MAX_ZOOM, L.W / w, L.H / h));
+    const buttons = (await page.$$eval('button', els => els.map(e => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; })))
+      .filter(r => r.h <= r.w * 2).map(r => { const a = studio.toComposite(r.x, r.y); return { x: a.x, y: a.y, w: r.w * L.s0, h: r.h * L.s0 }; });
+    const core = { x: studio.toComposite(b.x, b.y).x, y: studio.toComposite(b.x, b.y).y, w: b.width * L.s0, h: b.height * L.s0 };
+    const sliced = (z, c) => {
+      const vx = c.x - L.W / z / 2, vy = c.y - L.H / z / 2, vw = L.W / z, vh = L.H / z;
+      if (core.x < vx - .5 || core.y < vy - .5 || core.x + core.w > vx + vw + .5 || core.y + core.h > vy + vh + .5) return Infinity;
+      let worst = 0;
+      for (const r of buttons) {
+        const ix = Math.max(0, Math.min(r.x + r.w, vx + vw) - Math.max(r.x, vx)), iy = Math.max(0, Math.min(r.y + r.h, vy + vh) - Math.max(r.y, vy));
+        const f = ix * iy / (r.w * r.h);
+        if (f > .02 && f < .98) worst = Math.max(worst, Math.min(f, 1 - f));
+      }
+      return worst;
+    };
+    let best = null;
+    for (let z = z0; z <= Math.min(MAX_ZOOM, z0 * 1.12) + 1e-9; z += .0025) {
+      const c = clampView(p.x + w / 2, p.y + h / 2, z), cut = sliced(z, c);
+      if (!best || cut < best.cut - 1e-6) best = { z, c, cut };
+      if (cut === 0) break;
+    }
+    if (!best || best.cut === Infinity) best = { z: z0, c: clampView(p.x + w / 2, p.y + h / 2, z0), cut: null };
+    return { z: best.z, ...best.c, rect: b, cut: best.cut };
   };
-  const stepCamera = dt => {
+  const setGoal = (to, over) => { goal = { z: to.z, x: to.x, y: to.y }; if (to.rect !== undefined) framed = to.rect; omega = SPRING.omegaSettle / (over ?? SPRING.settle); };
+  // Subframe physics: camera spring, cursor spring on the raw path, press spring.
+  const stepPhysics = (dt, rx, ry) => {
     const k = omega * omega, c = 2 * SPRING.zeta * omega;
-    for (const a of ['lz', 'x', 'y']) { const v = 'v' + a; cam[v] += (-k * (cam[a] - goal[a]) - c * cam[v]) * dt; cam[a] += cam[v] * dt; }
+    for (const a of ['z', 'x', 'y']) { const v = 'v' + a; cam[v] += (-k * (cam[a] - goal[a]) - c * cam[v]) * dt; cam[a] += cam[v] * dt; }
+    const kc = CURSOR.omega ** 2, cc = 2 * CURSOR.zeta * CURSOR.omega;
+    drawn.vx += (-kc * (drawn.x - rx) - cc * drawn.vx) * dt; drawn.x += drawn.vx * dt;
+    drawn.vy += (-kc * (drawn.y - ry) - cc * drawn.vy) * dt; drawn.y += drawn.vy * dt;
+    const kp = PRESS.omega ** 2, cp = 2 * PRESS.omega;
+    pressV += (-kp * (press - (raw.down ? PRESS.depth : 1)) - cp * pressV) * dt; press += pressV * dt;
   };
-  // Cursor travel time follows the real distance between targets, like a hand would.
-  const travel = (from, to) => Math.max(5, Math.round(fps * (0.14 + Math.hypot(to.x - from.x, to.y - from.y) / 1100)));
-  const target = async (selector, text) => {
+  // Fitts-style raw duration: a + b log2(1 + D / W), with a little human variation.
+  const rawFrames = (from, to, width) => {
+    const d = Math.hypot(to.x - from.x, to.y - from.y);
+    if (d < 1) return 0;
+    return Math.max(6, Math.round(fps * jit(CURSOR.fittsA + CURSOR.fittsB * Math.log2(1 + d / Math.max(12, width)))));
+  };
+  const target = async (selector, text, at = null) => {
     const b = text === null ? await box(selector) : await page.locator(selector).filter({ hasText: new RegExp(`^\\s*${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`) }).first().boundingBox();
     if (!b) throw Error(`No "${text}" in ${selector}`);
-    return { x: b.x + b.width * .5, y: b.y + b.height * (text === null ? .5 : .55) };
+    // Humans do not hit dead centre: aim within the middle fifth of the target.
+    return { x: b.x + b.width * (.5 + (rand() - .5) * .2), y: b.y + b.height * ((at ?? .5) + (rand() - .5) * .2 * Math.min(1, b.width / b.height)), w: Math.min(b.width, b.height) };
   };
-  const moveTo = (to, frames) => ({ from: { ...mouse }, to, frames, bend: (to.x - mouse.x) * .12 });
+    // Pan only when the cursor heads out of the dead zone; land it at FOLLOW.land.
+  const follow = to => {
+    const z = goal.z;
+    if (z < 1.05) return false;
+    // A scripted shot frames its element on purpose; targets inside it never pan.
+    if (framed && to.x >= framed.x && to.x <= framed.x + framed.width && to.y >= framed.y && to.y <= framed.y + framed.height) return false;
+    const p = studio.toComposite(to.x, to.y), hw = L.W / z / 2, hh = L.H / z / 2;
+    const ox = (p.x - goal.x) / hw, oy = (p.y - goal.y) / hh;
+    if (Math.abs(ox) <= FOLLOW.trigger && Math.abs(oy) <= FOLLOW.trigger) return false;
+    const nx = Math.abs(ox) > FOLLOW.trigger ? p.x - Math.sign(ox) * FOLLOW.land * hw : goal.x;
+    const ny = Math.abs(oy) > FOLLOW.trigger ? p.y - Math.sign(oy) * FOLLOW.land * hh : goal.y;
+    setGoal({ z: goal.z, ...clampView(nx, ny, z), rect: null });
+    return true;
+  };
   const record = (step, frame, extra = {}) => log.push({ line: step.n, step: step.line, frame, ...extra });
+  const planMove = (to, s) => {
+    const from = { x: raw.x, y: raw.y }, frames = rawFrames(from, to, to.w);
+    // A gentle arc: a hand pivots, so long moves bow slightly; sign follows direction.
+    const dx = to.x - from.x, dy = to.y - from.y, d = Math.hypot(dx, dy) || 1;
+    const bow = jit(CURSOR.arc, .4) * d * (dx >= 0 ? -1 : 1);
+    return { from, to, frames, nx: -dy / d * bow, ny: dx / d * bow, t: 0 };
+  };
 
   async function begin(step, frame) {
     if (step.kind === 'camera') {
       const to = await shot(step.selector, step.pad);
-      const frames = Math.round(step.over * fps);
-      record(step, frame, { cameraStart: frame, frames });
-      goal = to;
-      if (!frames) { Object.assign(cam, to, { vlz: 0, vx: 0, vy: 0 }); return null; }
-      omega = SPRING.settle / step.over;
-      return { until: frame + frames };
+      const at = frame + Math.round(step.after * fps);
+      pendingCams.push({ at, to, over: step.over, step });
+      if (!step.after) { fireCams(frame); }
+      return null;
     }
     if (step.kind === 'caption') { record(step, frame); captions.push({ text: step.text, from: frame, to: frame + Math.round(step.over * fps) }); return null; }
     if (step.kind === 'pause') return { until: frame + Math.round(step.over * fps) };
-    if (step.kind === 'type') {
-      const keys = step.text === null ? [null] : [...step.text];
-      record(step, frame);
-      return { keys, key: 0, phase: 'aim' };
-    }
+    if (step.kind === 'type') { record(step, frame); return { keys: step.text === null ? [null] : [...step.text], key: 0, phase: 'aim' }; }
     if (step.kind === 'hold') { record(step, frame); return { keys: [null], key: 0, phase: 'aim', hold: true, for: Math.round(step.for * fps) }; }
-    if (step.kind === 'release') { await page.mouse.up(); mouse.down = false; record(step, frame); return null; }
+    if (step.kind === 'release') { await page.mouse.up(); raw.down = false; record(step, frame); return null; }
     if (step.kind === 'wait') {
       // An observer stamps the clock independently of the per-frame check, as evidence.
       await page.evaluate(({ selector, reads, js }) => {
@@ -119,13 +201,20 @@ export async function createTakeRunner(page, take, studio) {
       return { start: frame };
     }
   }
-
+  function fireCams(frame) {
+    for (let i = pendingCams.length - 1; i >= 0; i--) {
+      const c = pendingCams[i];
+      if (c.at > frame) continue;
+      pendingCams.splice(i, 1);
+      setGoal(c.to, c.over);
+      record(c.step, frame, { cameraStart: frame, zoom: +c.to.z.toFixed(3), sliced: c.to.cut ?? null });
+    }
+  }
 
   // Returns true when the step has finished on this frame.
   async function advance(step, s, frame) {
     if (!s) return true;
-    // The camera step holds the script for its duration; the spring keeps settling after.
-    if (step.kind === 'pause' || step.kind === 'camera') return frame >= s.until;
+    if (step.kind === 'pause') return frame >= s.until;
     if (step.kind === 'wait') {
       const met = await page.evaluate(({ selector, reads, js }) => js ? !!(0, eval)(js) : document.querySelector(selector)?.textContent.trim() === reads, step);
       if (met) {
@@ -136,22 +225,37 @@ export async function createTakeRunner(page, take, studio) {
       if (frame - s.start > step.timeout * fps) throw Error(`Line ${step.n}: condition never became true within ${step.timeout}s\n  ${step.line}`);
       return false;
     }
-    // type, click and hold: aim, travel, press, release.
+    // type, click and hold: aim, travel, settle until the drawn tip is on target, press, release.
     if (s.phase === 'aim') {
-      const to = await target(step.selector, s.keys[s.key]);
-      Object.assign(s, { phase: 'move', move: moveTo(to, travel(mouse, to)), t: 0 });
+      const to = await target(step.selector, s.keys[s.key], step.at ?? null);
+      s.move = planMove(to, s); s.phase = 'move';
+      if (follow(to)) log.push({ line: step.n, step: `follow pan to ${s.keys[s.key] ?? step.selector}`, frame, cameraStart: frame });
     }
     if (s.phase === 'move') {
-      const { from, to, frames, bend } = s.move, u = smoother(Math.min(1, ++s.t / frames));
-      mouse.x = from.x + (to.x - from.x) * u; mouse.y = from.y + (to.y - from.y) * u - Math.sin(Math.PI * u) * Math.abs(bend);
-      await page.mouse.move(mouse.x, mouse.y);
-      if (s.t >= frames) Object.assign(s, { phase: 'settle', t: 0 });
+      const m = s.move;
+      if (m.frames && m.t < m.frames) {
+        const u = ++m.t / m.frames, e = minJerk(u), b = Math.sin(Math.PI * e);
+        raw.x = m.from.x + (m.to.x - m.from.x) * e + m.nx * b; raw.y = m.from.y + (m.to.y - m.from.y) * e + m.ny * b;
+        await page.mouse.move(raw.x, raw.y);
+        if (m.t < m.frames) return false;
+      }
+      raw.x = m.to.x; raw.y = m.to.y; await page.mouse.move(raw.x, raw.y);
+      Object.assign(s, { phase: 'settle', t: 0 });
       return false;
     }
-    if (s.phase === 'settle') { if (++s.t < 2) return false; await page.mouse.down(); mouse.down = true; if (s.hold && !s.for) return true; Object.assign(s, { phase: 'press', t: 0 }); return false; }
+    if (s.phase === 'settle') {
+      // Raj's rule: the visible tip must be within 2 px of the target before a press.
+      s.t++;
+      if (Math.hypot(drawn.x - raw.x, drawn.y - raw.y) > CURSOR.tipTolerance && s.t < fps) return false;
+      await page.mouse.down(); raw.down = true;
+      s.pressedAt = frame;
+      if (s.hold && !s.for) return true;
+      Object.assign(s, { phase: 'press', t: 0, holdFrames: s.for || Math.max(5, Math.round(fps * jit(PRESS.hold, .2))) });
+      return false;
+    }
     if (s.phase === 'press') {
-      if (++s.t < (s.for || 4)) return false;
-      await page.mouse.up(); mouse.down = false;
+      if (++s.t < s.holdFrames) return false;
+      await page.mouse.up(); raw.down = false;
       if (++s.key >= s.keys.length) return true;
       s.phase = 'aim';
       return false;
@@ -159,40 +263,46 @@ export async function createTakeRunner(page, take, studio) {
   }
 
   return {
-    log,
+    log, track,
     get done() { return done; },
     // Run the script for one frame, then return the camera and cursor pose to draw.
     async frame(frame) {
+      Object.assign(rawPrev, { x: raw.x, y: raw.y });
+      fireCams(frame);
       while (!done) {
         const step = steps[index];
-        if (!step) { done = true; break; }
+        if (!step) { done = pendingCams.length === 0; break; }
         if (!state) state = { s: await begin(step, frame) };
         if (!(await advance(step, state.s, frame))) break;
-        // A finished wait hands this same frame to the next step.
         state = null; index++;
       }
-      const velocity = (mouse.x - prevX) * fps; prevX = mouse.x;
-      angle += (REST_ANGLE + 40 * Math.tanh(velocity / 400) - angle) * .35;
-      press += ((mouse.down ? .93 : 1) - press) * .45;
       return pose(frame);
     },
   };
 
-  // Subframes across the shutter interval of this frame; one when nothing moves.
+  // Integrate SUB subframes across this frame; draw the ones inside the shutter.
   function pose(frame) {
-    const tip = studio.toComposite(mouse.x, mouse.y);
-    const now = { tip, angle, press }, before = prev ?? now;
-    const cams = [];
-    for (let j = 1; j <= SUB; j++) { if (prev) stepCamera(1 / (fps * SUB)); cams.push({ x: cam.x, y: cam.y, z: Math.exp(cam.lz), t: frame - 1 + j / SUB }); }
-    prev = now;
-    const open = cams.slice(Math.round(SUB * (1 - SHUTTER)));
+    const states = [];
+    for (let j = 1; j <= SUB; j++) {
+      const u = j / SUB;
+      if (frame > 0) stepPhysics(1 / (fps * SUB), rawPrev.x + (raw.x - rawPrev.x) * u, rawPrev.y + (raw.y - rawPrev.y) * u);
+      else Object.assign(drawn, { x: raw.x, y: raw.y });
+      states.push({ cam: { x: cam.x, y: cam.y, z: cam.z }, tip: { x: drawn.x, y: drawn.y }, press, t: u });
+    }
+    const vx = (drawn.x - prevDrawnX) * fps; prevDrawnX = drawn.x;
+    angle += (REST_ANGLE + 40 * Math.tanh(vx / 400) - angle) * .35;
+    const at = t => { const f = Math.min(SUB - 1, Math.max(0, t * SUB - 1)), i = Math.floor(f), w = f - i, a = states[i], b = states[Math.min(SUB - 1, i + 1)];
+      return { x: a.tip.x + (b.tip.x - a.tip.x) * w, y: a.tip.y + (b.tip.y - a.tip.y) * w, press: a.press + (b.press - a.press) * w }; };
+    const open = states.slice(Math.round(SUB * (1 - SHUTTER)));
     const toOut = (c, q) => ({ x: (q.x - c.x) * c.z + L.W / 2, y: (q.y - c.y) * c.z + L.H / 2 });
-    const subs = open.map(c => {
-      // The cursor smears over less of the frame than the camera does.
-      const u = 1 - (frame - c.t) * CURSOR_SHUTTER / SHUTTER, lerp = (a, b) => a + (b - a) * u;
-      const q = { x: lerp(before.tip.x, tip.x), y: lerp(before.tip.y, tip.y) }, o = toOut(c, q);
-      return { cam: c, cursor: take.cursor && { x: o.x, y: o.y, size: 32 * L.s0 * c.z ** CURSOR_ZOOM, angle: lerp(before.angle, angle), press: lerp(before.press, press) } };
+    subs = open.map(st => {
+      // The cursor smears over less of the frame than the camera does (0.4 vs 0.75).
+      const ct = 1 - (1 - st.t) * CURSOR_SHUTTER / SHUTTER, q = at(ct), tip = studio.toComposite(q.x, q.y), o = toOut(st.cam, tip);
+      return { cam: st.cam, cursor: take.cursor && { x: o.x, y: o.y, size: 32 * L.s0 * st.cam.z, angle, press: q.press } };
     });
+    const last = states.at(-1);
+    track.push({ f: frame, rx: +raw.x.toFixed(2), ry: +raw.y.toFixed(2), dx: +last.tip.x.toFixed(3), dy: +last.tip.y.toFixed(3), down: raw.down ? 1 : 0, press: +last.press.toFixed(4),
+      cz: +last.cam.z.toFixed(5), cx: +last.cam.x.toFixed(3), cy: +last.cam.y.toFixed(3) });
     const a = subs[0], z = subs.at(-1);
     const moved = Math.hypot(a.cam.x - z.cam.x, a.cam.y - z.cam.y) * z.cam.z + Math.abs(a.cam.z - z.cam.z) * L.W / 2 + (a.cursor && z.cursor ? Math.hypot(a.cursor.x - z.cursor.x, a.cursor.y - z.cursor.y) : 0);
     const cap = captions.find(c => frame >= c.from && frame < c.to);

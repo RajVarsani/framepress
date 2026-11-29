@@ -10,12 +10,12 @@ import { readFile } from 'node:fs/promises';
 export const LOOK = { pad: 0.10, radius: 0.009, shadow: [[0, 0.003, 0.004, 0.22], [0, 0.024, 0.04, 0.55]] };
 
 export function layoutFor(take) {
-  const [W, H] = take.output, aspect = take.width / take.height;
+  const [W, H] = take.output, C = take.clip ?? { x: 0, y: 0, width: take.width, height: take.height }, aspect = C.width / C.height;
   const pad = take.backdrop === 'none' ? 0 : LOOK.pad * Math.min(W, H);
   let w = W - 2 * pad, h = w / aspect;
   if (h > H - 2 * pad) { h = H - 2 * pad; w = h * aspect; }
   const win = { x: (W - w) / 2, y: (H - h) / 2, w, h };
-  return { W, H, win, s0: w / take.width, radius: take.backdrop === 'none' ? 0 : LOOK.radius * Math.min(W, H) };
+  return { W, H, win, clip: C, s0: w / C.width, radius: take.backdrop === 'none' ? 0 : LOOK.radius * Math.min(W, H) };
 }
 
 const vert = `#version 300 es
@@ -23,7 +23,7 @@ in vec2 a; out vec2 v; void main(){ v = a; gl_Position = vec4(a * 2. - 1., 0, 1)
 
 const sceneFrag = `#version 300 es
 precision highp float;
-uniform vec2 uRes; uniform vec3 uCam; uniform vec4 uWin; uniform float uRad, uPlain;
+uniform vec2 uRes; uniform vec3 uCam; uniform vec4 uWin; uniform float uRad, uPlain, uFlat; uniform vec3 uBg;
 uniform vec4 uSh0, uSh1; uniform sampler2D uPage;
 out vec4 o;
 float h21(vec2 p){ p = fract(p * vec2(233.34, 851.73)); p += dot(p, p + 23.45); return fract(p.x * p.y); }
@@ -47,12 +47,20 @@ vec3 backdrop(vec2 q){
   vec3 tint = mix(vec3(.80, .86, .95), vec3(1., .95, .86), band);
   return tint * lum;
 }
+// Flat print colour: one bold ink, a fine dot screen a shade darker, paper grain. No glow.
+vec3 flatBackdrop(vec2 q){
+  float g = uRes.y * .018; vec2 cell = mod(q, g) - g * .5;
+  float dot = 1. - smoothstep(g * .07, g * .07 + 1.2, length(cell));
+  vec3 c = uBg * (1. - .10 * dot);
+  c *= 1. + (h21(floor(q * .5)) - .5) * .035;
+  return c;
+}
 void main(){
   vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
   vec2 q = (p - uRes * .5) / uCam.z + uCam.xy;
   float px = 1. / uCam.z;
   vec2 c = uWin.xy + uWin.zw * .5, hb = uWin.zw * .5;
-  vec3 col = uPlain > .5 ? vec3(1) : pow(backdrop(q), vec3(1. / 2.2));
+  vec3 col = uPlain > .5 ? vec3(1) : uFlat > .5 ? flatBackdrop(q) : pow(backdrop(q), vec3(1. / 2.2));
   if (uPlain < .5) {
     float sh = 0.;
     for (int i = 0; i < 2; i++) { vec4 S = i == 0 ? uSh0 : uSh1;
@@ -93,7 +101,7 @@ void main(){ vec3 c = pow(texelFetch(uAcc, ivec2(gl_FragCoord.xy), 0).rgb, vec3(
   c += (h(gl_FragCoord.xy) + h(gl_FragCoord.yx + 7.) - 1.) / 255.;
   o = vec4(c, 1); }`;
 
-function compositorPage(W, H, cursorDataUrl, plain) {
+function compositorPage(W, H, cursorDataUrl, plain, bg) {
   return `<!doctype html><meta charset="utf-8"><style>
 html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}
 #cap{position:absolute;left:50%;bottom:${Math.round(H * 0.045)}px;transform:translate(-50%,0);opacity:0;white-space:nowrap;
@@ -105,7 +113,7 @@ font:500 ${Math.round(W * 0.0225)}px/1.2 "SF Mono",ui-monospace,Menlo,monospace;
 #cap i{font-style:normal;color:#9da29a}
 </style><canvas id="c" width="${W}" height="${H}"></canvas><div id="cap"></div>
 <script>
-const W=${W},H=${H},PLAIN=${plain};
+const W=${W},H=${H},PLAIN=${plain},BG=${JSON.stringify(bg)};
 const gl=c.getContext('webgl2',{antialias:false,preserveDrawingBuffer:true,premultipliedAlpha:false});
 gl.getExtension('EXT_color_buffer_float');
 const sh=(t,s)=>{const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(x));return x};
@@ -136,7 +144,7 @@ window.draw=f=>{
     gl.bindFramebuffer(gl.FRAMEBUFFER,sub.f);gl.disable(gl.BLEND);
     let u=P.scene.u;gl.useProgram(P.scene.p);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,pageTex);gl.uniform1i(u.uPage,0);
     gl.uniform2f(u.uRes,W,H);gl.uniform3f(u.uCam,s.cam.x,s.cam.y,s.cam.z);gl.uniform4f(u.uWin,f.win.x,f.win.y,f.win.w,f.win.h);
-    gl.uniform1f(u.uRad,f.radius);gl.uniform1f(u.uPlain,PLAIN);gl.uniform4fv(u.uSh0,f.shadow[0]);gl.uniform4fv(u.uSh1,f.shadow[1]);
+    gl.uniform1f(u.uRad,f.radius);gl.uniform1f(u.uPlain,PLAIN);gl.uniform1f(u.uFlat,BG?1:0);gl.uniform3fv(u.uBg,BG||[0,0,0]);gl.uniform4fv(u.uSh0,f.shadow[0]);gl.uniform4fv(u.uSh1,f.shadow[1]);
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     if(s.cursor){u=P.cursor.u;gl.useProgram(P.cursor.p);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
       gl.bindTexture(gl.TEXTURE_2D,curTex);gl.uniform1i(u.uTex,0);gl.uniform2f(u.uRes,W,H);
@@ -160,14 +168,16 @@ export async function createStudio(browser, take) {
   const cursorUrl = take.cursor ? `data:image/png;base64,${(await readFile(take.cursor)).toString('base64')}` : null;
   const page = await browser.newPage({ viewport: { width: L.W, height: L.H }, deviceScaleFactor: 1 });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
-  await page.setContent(compositorPage(L.W, L.H, cursorUrl, take.backdrop === 'none' ? 1 : 0));
+  const hex = take.backdrop === 'cobalt' ? '#2f4fd6' : /^#/.test(take.backdrop) ? take.backdrop : null;
+  const bg = hex && [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+  await page.setContent(compositorPage(L.W, L.H, cursorUrl, take.backdrop === 'none' ? 1 : 0, bg));
   await page.evaluate(() => window.ready);
   if (errors.length) throw Error(`Compositor: ${errors.join('\n')}`);
-  const shadow = LOOK.shadow.map(([x, y, b, a]) => [x * L.H, y * L.H, b * L.H, a]);
+  const shadow = LOOK.shadow.map(([x, y, b, a]) => [x * L.H, y * L.H, b * L.H, bg ? a * .8 : a]);
   return {
     layout: L,
     // Page CSS point to composite point.
-    toComposite: (x, y) => ({ x: L.win.x + x * L.s0, y: L.win.y + y * L.s0 }),
+    toComposite: (x, y) => ({ x: L.win.x + (x - L.clip.x) * L.s0, y: L.win.y + (y - L.clip.y) * L.s0 }),
     async render(pageJpeg, frame) {
       await page.evaluate(b64 => window.setPage(b64), pageJpeg);
       await page.evaluate(f => window.draw(f), { ...frame, win: L.win, radius: L.radius, shadow });

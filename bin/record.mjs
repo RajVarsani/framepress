@@ -93,6 +93,13 @@ try {
   if (v.ready) await page.locator(v.ready).waitFor({ state: 'visible', timeout: 15000 });
   await page.evaluate(() => document.fonts.ready);
   if (errors.length) throw Error(errors.join('\n'));
+  if (take?.style) { await page.addStyleTag({ content: take.style }); await page.evaluate(() => window.__recorderStep(0)); }
+  if (take?.fit) {
+    const b = await page.locator(take.fit.selector).first().boundingBox();
+    if (!b) throw Error(`fit: no visible element for "${take.fit.selector}"`);
+    const p = take.fit.pad, x = Math.max(0, Math.floor(b.x - p)), y = Math.max(0, Math.floor(b.y - p));
+    take.clip = { x, y, width: Math.min(width - x, Math.ceil(b.width + 2 * p)), height: Math.min(height - y, Math.ceil(b.height + 2 * p)) };
+  }
   const studio = take && await createStudio(browser, take);
   const runner = take && await createTakeRunner(page, take, studio);
   const cdp = await page.context().newCDPSession(page);
@@ -109,7 +116,7 @@ try {
     await page.evaluate(ms => window.__recorderStep(ms), i * 1000 / fps);
     const pose = runner && await runner.frame(i);
     if (errors.length) throw Error(errors.join('\n'));
-    let { data } = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 96, fromSurface: true, clip: { x: 0, y: 0, width, height, scale: take?.scale ?? 1 } });
+    let { data } = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 96, fromSurface: true, clip: take?.clip ? { ...take.clip, scale: take.scale } : { x: 0, y: 0, width, height, scale: take?.scale ?? 1 } });
     // Takes are composited: window, backdrop, camera, cursor and motion blur.
     if (studio) data = await studio.render(data, pose);
     captured = i + 1;
@@ -121,7 +128,7 @@ try {
   encoder.stdin.end(); await encoded;
   if (runner) {
     for (const entry of runner.log) console.log(`\n  f${String(entry.frame).padStart(4)}  ${entry.step}${entry.observedFrame !== undefined ? `  (observer: f${entry.observedFrame})` : ''}`);
-    if (v.log) await writeFile(resolve(v.log), JSON.stringify({ take: resolve(v.take), fps, frames: captured, steps: runner.log }, null, 2) + '\n');
+    if (v.log) await writeFile(resolve(v.log), JSON.stringify({ take: resolve(v.take), fps, frames: captured, clip: take.clip ?? null, layout: studio.layout, steps: runner.log, track: runner.track }) + '\n');
   }
   await rename(partial, out); partial = undefined;
   const elapsed = (performance.now() - start) / 1000;
