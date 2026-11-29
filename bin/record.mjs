@@ -9,6 +9,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { writeFile } from 'node:fs/promises';
 import { parseTake, createTakeRunner } from './take.mjs';
+import { createStudio } from './studio.mjs';
 
 const help = `framepress <url> [options]
        framepress --take shot.take [--log shot.json]
@@ -59,7 +60,7 @@ try {
   partial = `${out}.${process.pid}.partial.mp4`;
   const start = performance.now();
   const frames = Math.max(1, Math.round(seconds * fps));
-  console.log(`\n  ◈  FRAMEPRESS\n  ${width} × ${height} / ${fps} fps / ${take ? `take ${v.take}` : `${frames} frames`}\n`);
+  console.log(`\n  ◈  FRAMEPRESS\n  ${take ? take.output.join(' × ') : `${width} × ${height}`} / ${fps} fps / ${take ? `take ${v.take}` : `${frames} frames`}\n`);
   browser = await chromium.launch({ headless: true, ...(v.browser || process.env.CHROME_PATH ? { executablePath: v.browser || process.env.CHROME_PATH } : { channel: 'chrome' }), args: ['--mute-audio'] });
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: take?.scale ?? 1 });
   const errors = [];
@@ -92,7 +93,8 @@ try {
   if (v.ready) await page.locator(v.ready).waitFor({ state: 'visible', timeout: 15000 });
   await page.evaluate(() => document.fonts.ready);
   if (errors.length) throw Error(errors.join('\n'));
-  const runner = take && await createTakeRunner(page, take);
+  const studio = take && await createStudio(browser, take);
+  const runner = take && await createTakeRunner(page, take, studio);
   const cdp = await page.context().newCDPSession(page);
   encoder = spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-framerate', String(fps), '-i', 'pipe:0', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', partial], { stdio: ['pipe', 'ignore', 'pipe'] });
   let encodingError = ''; encoder.stderr.on('data', b => { encodingError = (encodingError + b).slice(-4000); });
@@ -105,10 +107,11 @@ try {
     if (cancelled) throw Error('Recording cancelled.');
     if (encoder.exitCode !== null) throw Error(`FFmpeg stopped: ${encodingError}`);
     await page.evaluate(ms => window.__recorderStep(ms), i * 1000 / fps);
-    if (runner) await runner.frame(i);
+    const pose = runner && await runner.frame(i);
     if (errors.length) throw Error(errors.join('\n'));
-    const { data } = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 96, fromSurface: true, clip: { x: 0, y: 0, width, height, scale: take?.scale ?? 1 } });
-    if (runner) await runner.afterCapture();
+    let { data } = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 96, fromSurface: true, clip: { x: 0, y: 0, width, height, scale: take?.scale ?? 1 } });
+    // Takes are composited: window, backdrop, camera, cursor and motion blur.
+    if (studio) data = await studio.render(data, pose);
     captured = i + 1;
     if (!encoder.stdin.write(Buffer.from(data, 'base64'))) await Promise.race([once(encoder.stdin, 'drain'), encoded.then(() => { throw Error('Encoder ended before all frames were written.'); })]);
     if (runner) { if (i % 30 === 0) process.stdout.write(`\r  frame ${i}`); }
