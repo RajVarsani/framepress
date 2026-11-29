@@ -47,6 +47,34 @@ npm run demo
 | `--ready` | Wait for a visible CSS selector, e.g. `--ready canvas`. |
 | `--browser` | Chromium executable path. Also accepts `CHROME_PATH`. |
 
+## Takes
+
+A take is a short script for recording a real page. Camera cues can wait for what the page shows, so a shot lands on the frame the state appears, however long the app takes to get there.
+
+```sh
+npx framepress --take examples/time-circuits.take --log take.json --out take.mp4
+```
+
+```
+type 21102015 on .keys button
+hold #accelerator
+wait until #message reads "Arrived"
+camera on .glass pad 14 over 0.7s
+```
+
+| Step | Behavior |
+| --- | --- |
+| `open <url or path>` | Page to record. Paths resolve from the take file. |
+| `viewport 864x1080 scale 1.25` | CSS size and device scale; output is the scaled size. |
+| `fps 60`, `cursor arrow.png` | Frame rate; optional pointer image drawn into the frame. |
+| `camera on <selector> [pad 24] [over 0.6s]` | Frame an element, eased. `camera wide` returns to the full page. |
+| `type <keys> on <selector>` | Click the matching button for each character, with travel time from real distance. |
+| `click <selector>`, `hold <selector> [for 0.5s]`, `release` | Pointer input. |
+| `wait until <selector> reads "<text>"` | Block until the element's text matches. `wait until js <expression>` takes any predicate. `timeout 15s` by default. |
+| `pause 1s` | Hold. |
+
+Steps run in order. A wait is checked every frame after the clock advances; when it passes, the next step starts on that same frame. `--log` writes each step's frame, plus a MutationObserver's independent frame for each wait. In take mode, CSS transitions and Web Animations also follow the virtual clock. `--seconds` becomes a safety limit (default 120). Steps act on the main frame only; iframes are not entered.
+
 ## Frame control
 
 Before loading the page, the recorder replaces main-window `requestAnimationFrame` and `performance.now()`. Every captured frame gets its output timestamp, independent of how long rendering takes. Frames stream into FFmpeg without creating a frame folder. The CLI reports measured rendering speed.
