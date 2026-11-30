@@ -4,3 +4,4 @@ node_modules/
 /ember.mp4
 /demo.mp4
 .DS_Store
+/native/.build/

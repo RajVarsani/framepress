@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+import { execFile, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { access, mkdir, readFile, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+
+const run = promisify(execFile);
+const local = (path) => fileURLToPath(new URL(path, import.meta.url));
+const server = new McpServer({
+  name: 'framepress-mcp-server',
+  version: JSON.parse(await readFile(local('../package.json'), 'utf8')).version,
+});
+const recordings = new Map();
+let closing = false;
+
+async function captureBinary() {
+  if (process.platform !== 'darwin') throw Error('Native capture requires macOS 14 or newer.');
+  for (const candidate of ['../native/.build/release/framepress-capture', '../native/bin/framepress-capture']) {
+    if (candidate.includes('/bin/') && process.arch !== 'arm64') continue;
+    const path = local(candidate);
+    if (await access(path, constants.X_OK).then(() => true, () => false)) return path;
+  }
+  throw Error('Capture binary unavailable. In a Framepress checkout, run swift build -c release --package-path native.');
+}
+
+function launchRecording(binary, args) {
+  const child = spawn(binary, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const lines = createInterface({ input: child.stderr });
+  let diagnostics = '';
+  let startError;
+  child.once('error', (error) => { startError = error; });
+  const closed = new Promise((done) => {
+    child.once('close', (code, signal) => done({
+      code,
+      error: startError?.message || diagnostics.trim() || `Recorder exited with ${signal ?? code}.`,
+    }));
+  });
+  const ready = new Promise((accept, reject) => {
+    lines.on('line', (line) => {
+      if (line === 'framepress-capture: ready') accept();
+      else {
+        diagnostics = `${diagnostics}${line}\n`.slice(-8192);
+        process.stderr.write(`${line}\n`);
+      }
+    });
+    closed.then(({ error }) => reject(Error(error)));
+  });
+  let stopping;
+  return {
+    ready,
+    stop() {
+      stopping ??= (async () => {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+        const timeout = setTimeout(() => child.kill('SIGKILL'), 20_000);
+        try {
+          const result = await closed;
+          if (result.code !== 0) throw Error(result.error);
+        } finally {
+          clearTimeout(timeout);
+        }
+      })();
+      return stopping;
+    },
+  };
+}
+
+function tool(name, config, handler) {
+  server.registerTool(name, config, async (input) => {
+    try {
+      const result = await handler(input);
+      return { structuredContent: result, content: [{ type: 'text', text: JSON.stringify(result) }] };
+    } catch (error) {
+      return { isError: true, content: [{ type: 'text', text: error.stderr?.trim() || error.message }] };
+    }
+  });
+}
+
+const path = z.string().min(1);
+const size = z.object({ w: z.number(), h: z.number() });
+const point = z.object({ x: z.number(), y: z.number() });
+
+tool('list_displays', {
+  description: 'List active macOS displays and their IDs, dimensions and origins.',
+  inputSchema: {},
+  outputSchema: {
+    displays: z.array(z.object({
+      id: z.number().int(), main: z.boolean(), width_px: z.number().int(), height_px: z.number().int(),
+      display_points: size, origin_points: point,
+    })),
+  },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+}, async () => {
+  const { stdout } = await run(await captureBinary(), ['displays']);
+  return { displays: JSON.parse(stdout) };
+});
+
+tool('start_recording', {
+  description: 'Start native macOS screen capture. Stop with stop_recording to finish the movie and cursor log.',
+  inputSchema: {
+    display: z.number().int().min(0).max(0xffffffff).optional().describe('Display ID from list_displays. Defaults to the main display.'),
+    window: z.string().min(1).optional().describe('Visible window title or application bundle ID. Omit display when selecting a window.'),
+    fps: z.number().int().min(1).max(120).optional().describe('Video frame rate. Defaults to 60.'),
+  },
+  outputSchema: { recording_id: z.string(), dir: path },
+  annotations: { destructiveHint: false, openWorldHint: false },
+}, async ({ display, window, fps }) => {
+  if (display !== undefined && window !== undefined) throw Error('Choose either display or window.');
+  const binary = await captureBinary();
+  const recordingId = randomUUID();
+  const dir = join(tmpdir(), 'framepress', recordingId);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const args = ['record', '--out', dir];
+  if (display !== undefined) args.push('--display', String(display));
+  if (window !== undefined) args.push('--window', window);
+  if (fps !== undefined) args.push('--fps', String(fps));
+  if (closing) throw Error('The MCP session is closing.');
+  const recording = launchRecording(binary, args);
+  recordings.set(recordingId, { dir, recording });
+  try {
+    await recording.ready;
+  } catch (error) {
+    recordings.delete(recordingId);
+    await rmdir(dir).catch(() => {});
+    throw error;
+  }
+  return { recording_id: recordingId, dir };
+});
+
+tool('stop_recording', {
+  description: 'Stop a recording from this MCP session and wait for screen.mov, events.jsonl and meta.json.',
+  inputSchema: { recording_id: z.string().min(1) },
+  outputSchema: { dir: path, duration_s: z.number() },
+  annotations: { destructiveHint: false, openWorldHint: false },
+}, async ({ recording_id }) => {
+  const entry = recordings.get(recording_id);
+  if (!entry) throw Error('Unknown recording_id. Use the ID returned by start_recording in this session.');
+  const { dir, recording } = entry;
+  try {
+    await recording.stop();
+    const { duration_s } = JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8'));
+    return { dir, duration_s };
+  } finally {
+    recordings.delete(recording_id);
+  }
+});
+
+tool('render', {
+  description: 'Render a native recording directory to a styled MP4 using the Framepress compositor.',
+  inputSchema: {
+    dir: path,
+    look: z.string().min(1).optional().describe('Compositor look preset name.'),
+    zoom: z.number().positive().optional().describe('Automatic zoom magnification.'),
+    parallax: z.union([z.number().nonnegative(), z.literal('off')]).optional().describe('Backdrop parallax strength, or off.'),
+    out: path.optional().describe('Output MP4 path. Defaults to render.mp4 in dir.'),
+  },
+  outputSchema: { video_path: path },
+}, async ({ dir, look, zoom, parallax, out }) => {
+  const compositor = local('./studio-video.mjs');
+  if (!await access(compositor).then(() => true, () => false)) {
+    throw Error('Framepress compositor not available. This package needs bin/studio-video.mjs to render native recordings.');
+  }
+  const video_path = resolve(out ?? join(dir, 'render.mp4'));
+  const args = [compositor, '--in', resolve(dir), '--out', video_path];
+  if (look !== undefined) args.push('--look', look);
+  if (zoom !== undefined) args.push('--zoom', String(zoom));
+  if (parallax !== undefined) args.push('--parallax', String(parallax));
+  await run(process.execPath, args);
+  return { video_path };
+});
+
+tool('record_web_take', {
+  description: 'Run a Framepress web take script in headless Chrome and return the rendered MP4 path.',
+  inputSchema: {
+    take: path.describe('Path to a .take file.'),
+    out: path.optional().describe('Output MP4 path. Defaults to take.mp4 in the working directory.'),
+    log: path.optional().describe('Optional output JSON path for the take timeline.'),
+  },
+  outputSchema: { video_path: path },
+}, async ({ take, out, log }) => {
+  const video_path = resolve(out ?? 'take.mp4');
+  const args = [local('./record.mjs'), '--take', resolve(take), '--out', video_path];
+  if (log !== undefined) args.push('--log', resolve(log));
+  await run(process.execPath, args);
+  return { video_path };
+});
+
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  await Promise.allSettled([...recordings.values()].map(({ recording }) => recording.stop()));
+  process.exit();
+}
+
+process.stdin.once('end', shutdown);
+process.once('SIGINT', shutdown);
+process.once('SIGTERM', shutdown);
+await server.connect(new StdioServerTransport());

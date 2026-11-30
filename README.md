@@ -75,6 +75,41 @@ camera on .glass pad 14 over 0.7s
 
 Steps run in order. A wait is checked every frame after the clock advances; when it passes, the next step starts on that same frame. `--log` writes each step's frame, plus a MutationObserver's independent frame for each wait. In take mode, CSS transitions and Web Animations also follow the virtual clock. `--seconds` becomes a safety limit (default 120). Steps act on the main frame only; iframes are not entered.
 
+## Native macOS capture
+
+Native capture requires macOS 14+ and Apple silicon for the included binary. In a checkout, build it with SwiftPM:
+
+```sh
+swift build -c release --package-path native
+native/.build/release/framepress-capture displays
+native/.build/release/framepress-capture record --out ./capture --duration 5
+```
+
+Use `--display <id>` for a secondary display or `--window <title or bundle id>` for a visible app window. The default is the main display at 60 fps. Omit `--duration` to record until Ctrl+C or SIGTERM. For window capture, keep the window size and display scale fixed during the take.
+
+In **System Settings → Privacy & Security → Screen & System Audio Recording**, allow the `framepress-capture` binary or the terminal macOS identifies as its host, then relaunch it. For clicks, drags and scrolls, also allow it under **Input Monitoring**. Cursor position is sampled even when Input Monitoring is unavailable.
+
+The output directory contains a cursor-free HEVC `screen.mov`, `events.jsonl` and `meta.json`. Input timestamps start at the first video frame. Coordinates use points from the top-left of the captured display or window. Unknown cursor shapes are recorded as null.
+
+## MCP server
+
+After installing Framepress globally, add its local stdio server:
+
+```sh
+claude mcp add --transport stdio framepress -- framepress-mcp
+codex mcp add framepress -- framepress-mcp
+```
+
+While developing, replace `framepress-mcp` with `node /absolute/path/to/framepress/bin/mcp.mjs`. The server uses a local SwiftPM release build when present and otherwise uses the bundled arm64 binary. For release builds from source, refresh the bundled binary on Apple silicon with `swift build -c release --package-path native && cp native/.build/release/framepress-capture native/bin/framepress-capture`.
+
+| Tool | Purpose |
+| --- | --- |
+| `list_displays` | Return active display IDs and dimensions. |
+| `start_recording` | Start native capture, optionally with a display, window or frame rate. Returns a recording ID and a local temporary directory. |
+| `stop_recording` | Finalize the recording by ID in the same MCP session. Returns the directory and duration. |
+| `render` | Pass the capture directory and optional look, zoom and parallax to the native video compositor. Returns the MP4 path. |
+| `record_web_take` | Run an existing web take from its `take` file, with optional `out` and `log` paths. Returns the MP4 path. |
+
 ## Frame control
 
 Before loading the page, the recorder replaces main-window `requestAnimationFrame` and `performance.now()`. Every captured frame gets its output timestamp, independent of how long rendering takes. Frames stream into FFmpeg without creating a frame folder. The CLI reports measured rendering speed.
