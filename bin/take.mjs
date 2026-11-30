@@ -9,6 +9,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { BACKDROPS } from './studio.mjs';
 
 const seconds = s => { const m = /^([\d.]+)(ms|s)$/.exec(s); if (!m) throw Error(`Expected a duration like 0.6s, got "${s}"`); return m[2] === 'ms' ? m[1] / 1000 : Number(m[1]); };
 
@@ -27,7 +28,8 @@ export async function parseTake(file) {
     else if ((m = /^seed (\d+)$/.exec(line))) take.seed = +m[1];
     else if ((m = /^cursor (\S+)$/.exec(line))) take.cursor = resolve(base, m[1]);
     else if ((m = /^output (\d+)x(\d+)$/.exec(line))) take.output = [+m[1], +m[2]];
-    else if ((m = /^backdrop (steel|none|cobalt|#[0-9a-fA-F]{6})$/.exec(line))) take.backdrop = m[1];
+    else if ((m = /^backdrop (\S+)$/.exec(line)) && (m[1] === 'none' || m[1] in BACKDROPS || /^#[0-9a-fA-F]{6}$/.test(m[1]))) take.backdrop = m[1];
+    else if (line.startsWith('backdrop ')) fail(`Unknown backdrop. Use none, #rrggbb or one of: ${Object.keys(BACKDROPS).join(', ')}.`);
     // The window shows only this element plus padding, so the app fills the window.
     else if ((m = /^style "(.*)"$/.exec(line))) take.style = (take.style ?? '') + m[1];
     else if ((m = /^fit (.+?)(?: pad (\d+))?$/.exec(line))) take.fit = { selector: m[1], pad: m[2] ? +m[2] : 12 };

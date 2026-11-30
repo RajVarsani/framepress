@@ -2,6 +2,28 @@
 // spring camera, motion blur from subframes and a drawn cursor. Runs on the GPU in a
 // second headless page; the recorded page itself is never transformed.
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
+// Named backdrops. A take picks one with `backdrop <name>`; `backdrop #rrggbb` is a flat ink.
+// mode: 0 brushed steel, 1 flat ink with dot screen, 2 grain, 3 riso, 4 cutting mat,
+// 5 river photo, 6 giant 88, 7 pegboard. Colours are sRGB hex. shadow scales the drop shadow.
+export const BACKDROPS = {
+  steel: { mode: 0 },
+  cobalt: { mode: 1, bg: '#2f4fd6', shadow: .8 },
+  // 1. One deep ink, film grain, soft vignette.
+  'grain-terracotta': { mode: 2, bg: '#b5583b', grain: .07, shadow: .85 },
+  // 2. Two risograph inks on cream paper, stochastic screen, slight misregistration.
+  'riso-blue-orange': { mode: 3, bg: '#f1ebdd', a: '#2f6fc0', b: '#ff7a3d', grain: .03, shadow: .7 },
+  // 3. A green self-healing cutting mat with a printed grid and knife scores.
+  'cutting-mat': { mode: 4, bg: '#3c7a5e', a: '#f3e7b4', grain: .035, shadow: .9 },
+  // 4. Raj's River View lab, autumn dusk, blurred and darkened (assets/backdrops).
+  'river-dusk': { mode: 5, image: 'river-dusk.jpg', bg: '#000000', dim: .92, grain: .05, shadow: .9 },
+  // 5. A seven-segment 88 the size of the frame, peeking out around the window.
+  'giant-88': { mode: 6, bg: '#c9d2b0', a: '#8f9c72', grain: .04, shadow: .7 },
+  // 6. Tempered hardboard pegboard, the wall above a workbench.
+  pegboard: { mode: 7, bg: '#b88a5c', grain: .03, shadow: .85 },
+};
+const hexRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
 
 // Window frame proportions as fractions of the output's short side, measured on public
 // Screen Studio exports: 10% top and bottom padding, corner radius about 0.7% of frame
@@ -23,8 +45,8 @@ in vec2 a; out vec2 v; void main(){ v = a; gl_Position = vec4(a * 2. - 1., 0, 1)
 
 const sceneFrag = `#version 300 es
 precision highp float;
-uniform vec2 uRes; uniform vec3 uCam; uniform vec4 uWin; uniform float uRad, uPlain, uFlat; uniform vec3 uBg;
-uniform vec4 uSh0, uSh1; uniform sampler2D uPage;
+uniform vec2 uRes; uniform vec3 uCam; uniform vec4 uWin; uniform float uRad, uPlain, uMode, uGrain, uDim; uniform vec3 uBg, uA, uB;
+uniform vec4 uSh0, uSh1; uniform sampler2D uPage, uImg; uniform vec2 uImgSize;
 out vec4 o;
 float h21(vec2 p){ p = fract(p * vec2(233.34, 851.73)); p += dot(p, p + 23.45); return fract(p.x * p.y); }
 float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
@@ -55,12 +77,127 @@ vec3 flatBackdrop(vec2 q){
   c *= 1. + (h21(floor(q * .5)) - .5) * .035;
   return c;
 }
+float fbm(vec2 p){ return .5 * vn(p) + .25 * vn(p * 2.03 + 7.1) + .125 * vn(p * 4.01 + 3.7) + .125 * vn(p * 8.1 + 1.3); }
+// Soft lens falloff toward the corners, in output space.
+float vignette(vec2 q, float k){ vec2 u = (q - uRes * .5) / uRes.y; return 1. - k * smoothstep(.3, 1., length(u * vec2(1., .82))); }
+// 1. One deep ink with a faint top-left lift.
+vec3 grainBackdrop(vec2 q){
+  vec2 u = q / uRes;
+  return uBg * vignette(q, .32) * (1. + .07 * (1. - u.y) - .03 * u.x) * (1. + (fbm(q / uRes.y * 5.) - .5) * .05);
+}
+// 2. Risograph: two inks multiply on cream paper. Each ink is laid by a stochastic screen
+// (coverage against a clumpy threshold), the second plate is a few pixels off register.
+float plate(vec2 q, float cov){
+  float t = .4 * h21(floor(q / 1.3)) + .6 * vn(q / 1.8);
+  return smoothstep(t - .04, t + .04, cov * 1.08 - .04);
+}
+vec3 risoBackdrop(vec2 q){
+  vec2 u = q / uRes.y;
+  float w = (fbm(u * 1.4 + 2.) - .5) * .3;
+  float k = u.y + .35 * u.x / (uRes.x / uRes.y) + w;
+  float ca = 1. - smoothstep(.5, .85, k), cb = smoothstep(.42, .78, k);
+  float a = plate(q, ca), b = plate(q + vec2(3.5, -2.5), cb);
+  vec3 col = uBg * mix(vec3(1), uA, a) * mix(vec3(1), uB, b);
+  return col * (1. + (vn(q / 5.) - .5) * .05);
+}
+// 3. Cutting mat: 1 cm grid, bold every 5 cm, 45 degree guides, numbered-ruler ticks along the
+// top and left edges, knife scores and a slightly mottled rubber surface.
+float gridLine(float x, float g, float wpx){ float d = abs(mod(x + g * .5, g) - g * .5); return 1. - smoothstep(wpx * .5, wpx * .5 + 1. / uCam.z, d); }
+vec3 matBackdrop(vec2 q){
+  float g = uRes.y / 34., px = 1. / uCam.z;
+  vec2 o = q - vec2(g * .5);
+  float fine = max(gridLine(o.x, g, 1.1 * px), gridLine(o.y, g, 1.1 * px));
+  float bold = max(gridLine(o.x, g * 5., 2.2 * px), gridLine(o.y, g * 5., 2.2 * px));
+  float diag = max(gridLine(o.x - o.y, g * 10. * 1.4142, 1. * px), gridLine(o.x + o.y, g * 10. * 1.4142, 1. * px)) * .5;
+  // Ruler ticks hang off the outer lines, longer at every fifth.
+  float tick = 0.;
+  { float d = abs(mod(o.x + g * .25, g * .5) - g * .25), len = mod(floor(o.x / (g * .5) + .5), 10.) == 0. ? g * .9 : mod(floor(o.x / (g * .5) + .5), 2.) == 0. ? g * .55 : g * .3;
+    tick = max(tick, (1. - smoothstep(.6 * px, .6 * px + px, d)) * step(q.y, g * .55 + len) * step(g * .55, q.y)); }
+  { float d = abs(mod(o.y + g * .25, g * .5) - g * .25), len = mod(floor(o.y / (g * .5) + .5), 10.) == 0. ? g * .9 : mod(floor(o.y / (g * .5) + .5), 2.) == 0. ? g * .55 : g * .3;
+    tick = max(tick, (1. - smoothstep(.6 * px, .6 * px + px, d)) * step(q.x, g * .55 + len) * step(g * .55, q.x)); }
+  float ink = max(max(fine * .33, bold * .62), max(diag * .4, tick * .7));
+  vec3 base = uBg * (1. + (fbm(q / uRes.y * 9.) - .5) * .09) * vignette(q, .25);
+  // Knife scores: a few long faint lines, lighter where the rubber was opened.
+  float sc = 0.;
+  for (int i = 0; i < 7; i++) { float fi = float(i);
+    float an = h21(vec2(fi, 3.)) * 3.1416; vec2 dir = vec2(cos(an), sin(an)), c0 = vec2(h21(vec2(fi, 1.)), h21(vec2(fi, 2.))) * uRes;
+    float along = dot(q - c0, dir), dist = abs(dot(q - c0, vec2(-dir.y, dir.x)));
+    sc = max(sc, (1. - smoothstep(0., 1.2 * px, dist)) * step(abs(along), uRes.y * (.12 + .25 * h21(vec2(fi, 4.)))) * (.5 + .5 * vn(vec2(along * .05, fi)))); }
+  base = mix(base, base * 1.25 + .03, sc * .55);
+  return mix(base, uA, ink * .85);
+}
+// 4. A photo cover-fitted to the frame, darkened toward the edges.
+vec3 imageBackdrop(vec2 q){
+  vec2 u = q / uRes, s = (uRes / uRes.y) / (uImgSize / uImgSize.y);
+  vec3 c = texture(uImg, (u - .5) * (s.x > s.y ? vec2(1., s.y / s.x) : vec2(s.x / s.y, 1.)) + .5).rgb;
+  return c * uDim * vignette(q, .35);
+}
+// 5. Seven-segment 8: hexagonal-ended bars in a slightly italic cell.
+float seg(vec2 p, vec2 a, vec2 b, float t){
+  vec2 d = b - a; float L = length(d); vec2 dir = d / L, n = vec2(-dir.y, dir.x);
+  vec2 l = vec2(dot(p - a, dir), dot(p - a, n));
+  float x = l.x < L * .5 ? l.x : L - l.x;
+  return max(abs(l.y) - t * .5 + max(0., t * .5 - x) , -x);
+}
+float eight(vec2 p, vec2 o, vec2 sz, float t){
+  p -= o; p.x -= (sz.y - p.y) * .06;
+  float gap = t * .18, x0 = t * .5, x1 = sz.x - t * .5, y0 = t * .5, y1 = sz.y * .5, y2 = sz.y - t * .5;
+  float d = 1e9;
+  d = min(d, seg(p, vec2(x0 + gap, y0), vec2(x1 - gap, y0), t));
+  d = min(d, seg(p, vec2(x0 + gap, y1), vec2(x1 - gap, y1), t));
+  d = min(d, seg(p, vec2(x0 + gap, y2), vec2(x1 - gap, y2), t));
+  d = min(d, seg(p, vec2(x0, y0 + gap), vec2(x0, y1 - gap), t));
+  d = min(d, seg(p, vec2(x1, y0 + gap), vec2(x1, y1 - gap), t));
+  d = min(d, seg(p, vec2(x0, y1 + gap), vec2(x0, y2 - gap), t));
+  d = min(d, seg(p, vec2(x1, y1 + gap), vec2(x1, y2 - gap), t));
+  return d;
+}
+vec3 eightBackdrop(vec2 q){
+  float t = uRes.y * .062, px = 1. / uCam.z;
+  vec2 sz = vec2(uRes.x * .46, uRes.y * .975), o = vec2(uRes.x * .035, uRes.y * .012);
+  float d = min(eight(q, o, sz, t), eight(q, o + vec2(uRes.x * .5, 0.), sz, t));
+  float ds = min(eight(q - vec2(5., 7.), o, sz, t), eight(q - vec2(5., 7.), o + vec2(uRes.x * .5, 0.), sz, t));
+  // Reflector behind the glass: a faint polariser sheen.
+  vec3 base = uBg * (1. + .05 * (1. - q.y / uRes.y)) * (1. + (fbm(q / uRes.y * 6.) - .5) * .04);
+  base *= 1. - .12 * (1. - smoothstep(-px, px, ds));
+  float ink = 1. - smoothstep(-px, px, d);
+  return mix(base, uA, ink);
+}
+// 6. Pegboard: tempered hardboard, 1 inch hole grid, holes with a lit lower lip.
+vec3 pegBackdrop(vec2 q){
+  float s = uRes.y / 24., r = s * .15, px = 1. / uCam.z;
+  vec2 cell = mod(q - s * .5, s) - s * .5;
+  float fib = fbm(vec2(q.x / uRes.y * 40., q.y / uRes.y * 3.)) * .6 + fbm(q / uRes.y * 14.) * .4;
+  vec3 board = uBg * (.92 + .16 * fib) * vignette(q, .3);
+  float d = length(cell) - r;
+  float hole = 1. - smoothstep(-px, px, d);
+  // Inside the hole: dark wall, the top inner edge in shadow, a little light on the bottom.
+  vec3 inside = mix(vec3(.07, .05, .035), vec3(.2, .14, .09), smoothstep(-r, r, cell.y) * .6);
+  float rim = smoothstep(px * 2.5, 0., d) * (1. - hole);
+  vec3 col = mix(board, inside, hole);
+  col *= 1. - .25 * rim * smoothstep(0., r, -cell.y);
+  col += .12 * rim * smoothstep(0., r, cell.y) * uBg;
+  // Drop shadow from each hole's top edge onto the board below it.
+  return col * (1. - .12 * (1. - smoothstep(0., r * .7, length(cell - vec2(0., -r * .35)) - r)) * (1. - hole));
+}
+vec3 backdropFor(vec2 q){
+  if (uMode < .5) return pow(backdrop(q), vec3(1. / 2.2));
+  if (uMode < 1.5) return flatBackdrop(q);
+  if (uMode < 2.5) return grainBackdrop(q);
+  if (uMode < 3.5) return risoBackdrop(q);
+  if (uMode < 4.5) return matBackdrop(q);
+  if (uMode < 5.5) return imageBackdrop(q);
+  if (uMode < 6.5) return eightBackdrop(q);
+  return pegBackdrop(q);
+}
 void main(){
   vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
   vec2 q = (p - uRes * .5) / uCam.z + uCam.xy;
   float px = 1. / uCam.z;
   vec2 c = uWin.xy + uWin.zw * .5, hb = uWin.zw * .5;
-  vec3 col = uPlain > .5 ? vec3(1) : uFlat > .5 ? flatBackdrop(q) : pow(backdrop(q), vec3(1. / 2.2));
+  vec3 col = uPlain > .5 ? vec3(1) : backdropFor(q);
+  // Film grain sits on the glass, not the scene: screen space, so it never scales with zoom.
+  col *= 1. + (h21(gl_FragCoord.xy * .913 + 17.) + h21(gl_FragCoord.yx * 1.37 + 3.) - 1.) * uGrain;
   if (uPlain < .5) {
     float sh = 0.;
     for (int i = 0; i < 2; i++) { vec4 S = i == 0 ? uSh0 : uSh1;
@@ -101,7 +238,7 @@ void main(){ vec3 c = pow(texelFetch(uAcc, ivec2(gl_FragCoord.xy), 0).rgb, vec3(
   c += (h(gl_FragCoord.xy) + h(gl_FragCoord.yx + 7.) - 1.) / 255.;
   o = vec4(c, 1); }`;
 
-function compositorPage(W, H, cursorDataUrl, plain, bg) {
+function compositorPage(W, H, cursorDataUrl, plain, bd) {
   return `<!doctype html><meta charset="utf-8"><style>
 html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}
 #cap{position:absolute;left:50%;bottom:${Math.round(H * 0.045)}px;transform:translate(-50%,0);opacity:0;white-space:nowrap;
@@ -113,7 +250,7 @@ font:500 ${Math.round(W * 0.0225)}px/1.2 "SF Mono",ui-monospace,Menlo,monospace;
 #cap i{font-style:normal;color:#9da29a}
 </style><canvas id="c" width="${W}" height="${H}"></canvas><div id="cap"></div>
 <script>
-const W=${W},H=${H},PLAIN=${plain},BG=${JSON.stringify(bg)};
+const W=${W},H=${H},PLAIN=${plain},BD=${JSON.stringify(bd)};
 const gl=c.getContext('webgl2',{antialias:false,preserveDrawingBuffer:true,premultipliedAlpha:false});
 gl.getExtension('EXT_color_buffer_float');
 const sh=(t,s)=>{const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(x));return x};
@@ -133,7 +270,10 @@ const pageTex=tex(true),curTex=tex(true);
 let curReady=null;
 if(${!!cursorDataUrl}){const im=new Image();im.src=${JSON.stringify(cursorDataUrl || '')};curReady=im.decode().then(()=>{gl.bindTexture(gl.TEXTURE_2D,curTex);
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);gl.generateMipmap(gl.TEXTURE_2D)})}
-window.ready=Promise.resolve(curReady);
+const imgTex=tex(true);let imgReady=null,imgSize=[1,1];
+if(BD.image){const im=new Image();im.src=BD.image;imgReady=im.decode().then(()=>{imgSize=[im.naturalWidth,im.naturalHeight];gl.bindTexture(gl.TEXTURE_2D,imgTex);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);gl.generateMipmap(gl.TEXTURE_2D)})}
+window.ready=Promise.all([curReady,imgReady]);
 window.setPage=async b64=>{const bin=Uint8Array.from(atob(b64),ch=>ch.charCodeAt(0));const bmp=await createImageBitmap(new Blob([bin],{type:'image/jpeg'}));
   gl.bindTexture(gl.TEXTURE_2D,pageTex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,bmp);gl.generateMipmap(gl.TEXTURE_2D);bmp.close()};
 window.draw=f=>{
@@ -144,7 +284,8 @@ window.draw=f=>{
     gl.bindFramebuffer(gl.FRAMEBUFFER,sub.f);gl.disable(gl.BLEND);
     let u=P.scene.u;gl.useProgram(P.scene.p);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,pageTex);gl.uniform1i(u.uPage,0);
     gl.uniform2f(u.uRes,W,H);gl.uniform3f(u.uCam,s.cam.x,s.cam.y,s.cam.z);gl.uniform4f(u.uWin,f.win.x,f.win.y,f.win.w,f.win.h);
-    gl.uniform1f(u.uRad,f.radius);gl.uniform1f(u.uPlain,PLAIN);gl.uniform1f(u.uFlat,BG?1:0);gl.uniform3fv(u.uBg,BG||[0,0,0]);gl.uniform4fv(u.uSh0,f.shadow[0]);gl.uniform4fv(u.uSh1,f.shadow[1]);
+    gl.uniform1f(u.uRad,f.radius);gl.uniform1f(u.uPlain,PLAIN);gl.uniform1f(u.uMode,BD.mode);gl.uniform3fv(u.uBg,BD.bg);gl.uniform3fv(u.uA,BD.a);gl.uniform3fv(u.uB,BD.b);gl.uniform1f(u.uGrain,BD.grain);gl.uniform1f(u.uDim,BD.dim);
+    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,imgTex);gl.uniform1i(u.uImg,1);gl.uniform2fv(u.uImgSize,imgSize);gl.activeTexture(gl.TEXTURE0);gl.uniform4fv(u.uSh0,f.shadow[0]);gl.uniform4fv(u.uSh1,f.shadow[1]);
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     if(s.cursor){u=P.cursor.u;gl.useProgram(P.cursor.p);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
       gl.bindTexture(gl.TEXTURE_2D,curTex);gl.uniform1i(u.uTex,0);gl.uniform2f(u.uRes,W,H);
@@ -168,12 +309,13 @@ export async function createStudio(browser, take) {
   const cursorUrl = take.cursor ? `data:image/png;base64,${(await readFile(take.cursor)).toString('base64')}` : null;
   const page = await browser.newPage({ viewport: { width: L.W, height: L.H }, deviceScaleFactor: 1 });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
-  const hex = take.backdrop === 'cobalt' ? '#2f4fd6' : /^#/.test(take.backdrop) ? take.backdrop : null;
-  const bg = hex && [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
-  await page.setContent(compositorPage(L.W, L.H, cursorUrl, take.backdrop === 'none' ? 1 : 0, bg));
+  const preset = /^#/.test(take.backdrop) ? { mode: 1, bg: take.backdrop, shadow: .8 } : BACKDROPS[take.backdrop] ?? BACKDROPS.steel;
+  const image = preset.image && `data:image/jpeg;base64,${(await readFile(fileURLToPath(new URL(`../assets/backdrops/${preset.image}`, import.meta.url)))).toString('base64')}`;
+  const bd = { mode: preset.mode, image, grain: preset.grain ?? 0, dim: preset.dim ?? 1, ...Object.fromEntries(['bg', 'a', 'b'].map(k => [k, hexRgb(preset[k] ?? '#000000')])) };
+  await page.setContent(compositorPage(L.W, L.H, cursorUrl, take.backdrop === 'none' ? 1 : 0, bd));
   await page.evaluate(() => window.ready);
   if (errors.length) throw Error(`Compositor: ${errors.join('\n')}`);
-  const shadow = LOOK.shadow.map(([x, y, b, a]) => [x * L.H, y * L.H, b * L.H, bg ? a * .8 : a]);
+  const shadow = LOOK.shadow.map(([x, y, b, a]) => [x * L.H, y * L.H, b * L.H, a * (preset.shadow ?? 1)]);
   return {
     layout: L,
     // Page CSS point to composite point.
