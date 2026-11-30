@@ -62,12 +62,16 @@ export const PRESS = { depth: 0.93, omega: 16, hold: 0.16 };
 // Follow: no continuous follow; pan only when the cursor heads past 0.65 of the half-view,
 // landing it at 0.3 (measured trigger 0.6 to 0.7, landing 0.2 to 0.4).
 export const FOLLOW = { trigger: 0.65, land: 0.3 };
-// Auto camera (Screen Studio style): zoom starts 0.2 s after the cursor sets off for a
-// click (measured 0.12 to 0.25 s), held zoom 1.75 to 2x, zoom out 0.45 s after the last
-// action (measured 0.44 s). While zoomed the view chases a focus point between the drawn
-// cursor and where it is heading, with a dead zone of `dead` of the half-view, on its own
-// softer spring so pans read as the camera following the hand.
-export const AUTO = { zoom: 1.9, idle: 0.45, lead: 0.2, ahead: 1, dead: 0.1, followSettle: 0.5 };
+// Auto camera (Screen Studio style, camera-follow notes Nov 30): zoom starts 0.2 s after the
+// cursor sets off for a click (measured 0.12 to 0.25 s), held zoom 1.75 to 2x, zoom out 0.45 s
+// after the last action (measured 0.44 s). While zoomed the camera does not chase the cursor:
+// it holds still while the click target sits inside a per-axis box of `zone` of the half-view
+// (cursor seen up to 0.63 to 0.68 per axis with the camera still). A target outside the box
+// gets one straight pan, `lead` after the cursor sets off (measured 0.24 s), moving only the
+// axes that need it and landing the target `land` of the half-view from centre (measured
+// 0.26 to 0.42). Pans are one critically damped spring on all axes (fits zeta 0.87 to 1.0,
+// 2% settle 0.82 to 0.88 s; paths straight within 0.3% of the chord), so they never curve.
+export const AUTO = { zoom: 1.9, idle: 0.45, lead: 0.2, zone: 0.65, land: 0.3, panZeta: 1.0, panSettle: 0.85 };
 // Motion blur: 32 subframes across a full-frame shutter so pans smear visibly at feed size.
 const MAX_ZOOM = 2, SUB = 32, SHUTTER = 1.0, CURSOR_SHUTTER = 0.85;
 const REST_ANGLE = -135 - Math.atan2(120 - 178, (360 - 300) - (360 - 149)) * 180 / Math.PI;
@@ -85,10 +89,10 @@ export async function createTakeRunner(page, take, studio) {
   // The spring acts on linear scale: one zeta (1.1) fits both zoom in and zoom out there,
   // while log scale would need 1.24 in and 1.01 out (motion notes, svar.py).
   const cam = { ...wide, vz: 0, vx: 0, vy: 0 };
-  let goal = { ...wide }, omega = SPRING.omegaSettle / SPRING.settle;
+  let goal = { ...wide }, omega = SPRING.omegaSettle / SPRING.settle, zeta = SPRING.zeta;
   const pendingCams = [];
   // Auto camera state. mode: off | wide | in.
-  const auto = { mode: 'off', zoom: AUTO.zoom, idle: AUTO.idle, zoomAt: null, lastActive: 0, aim: null };
+  const auto = { mode: 'off', zoom: AUTO.zoom, idle: AUTO.idle, zoomAt: null, panAt: null, lastActive: 0, aim: null };
   // raw: where the real mouse is. drawn: what the viewer sees, the raw path through a spring.
   const C = take.clip ?? { x: 0, y: 0, width: take.width, height: take.height };
   const start = { x: C.x + C.width * .86, y: C.y + C.height * .93 };
@@ -143,27 +147,28 @@ export async function createTakeRunner(page, take, studio) {
     if (!best || best.cut === Infinity) best = { z: z0, c: clampView(p.x + w / 2, p.y + h / 2, z0), cut: null };
     return { z: best.z, ...best.c, rect: b, cut: best.cut };
   };
-  const setGoal = (to, over) => { goal = { z: to.z, x: to.x, y: to.y }; if (to.rect !== undefined) framed = to.rect; omega = SPRING.omegaSettle / (over ?? SPRING.settle); };
+  // One spring for every axis of a move, so the view travels in a straight line.
+  const setGoal = (to, over, z = SPRING.zeta, omegaSettle = SPRING.omegaSettle) => { goal = { z: to.z, x: to.x, y: to.y }; if (to.rect !== undefined) framed = to.rect; omega = omegaSettle / (over ?? SPRING.settle); zeta = z; };
   // Subframe physics: camera spring, cursor spring on the raw path, press spring.
-  // Follow focus: the real mouse, which leads the drawn cursor smoothly along its path.
-  // The zoom-in instead aims between the cursor and the click it is heading for.
-  const focus = (toAim = false) => {
-    const d = studio.toComposite(drawn.x, drawn.y), r = toAim && auto.aim ? auto.aim : raw, a = studio.toComposite(r.x, r.y);
-    return { x: d.x + (a.x - d.x) * AUTO.ahead, y: d.y + (a.y - d.y) * AUTO.ahead };
-  };
-  // Dead-zone follow: move the goal only by how far the focus sits outside the zone.
-  const autoFollow = () => {
-    const f = focus(), hw = L.W / goal.z / 2, hh = L.H / goal.z / 2;
-    const ex = f.x - goal.x, ey = f.y - goal.y, dx = AUTO.dead * hw, dy = AUTO.dead * hh;
-    const nx = Math.abs(ex) > dx ? f.x - Math.sign(ex) * dx : goal.x, ny = Math.abs(ey) > dy ? f.y - Math.sign(ey) * dy : goal.y;
-    Object.assign(goal, clampView(nx, ny, goal.z));
+  // Auto zoom-in aims at the click the cursor is heading for.
+  const aimPoint = () => { const r = auto.aim ?? raw; return studio.toComposite(r.x, r.y); };
+  // Auto pan: keep the view still unless the target sits outside the box; then shift only
+  // the axes that need it so the target lands AUTO.land from centre.
+  const autoPan = () => {
+    const p = aimPoint(), z = goal.z, hw = L.W / z / 2, hh = L.H / z / 2;
+    const ox = (p.x - goal.x) / hw, oy = (p.y - goal.y) / hh;
+    if (Math.abs(ox) <= AUTO.zone && Math.abs(oy) <= AUTO.zone) return false;
+    const nx = Math.abs(ox) > AUTO.zone ? p.x - Math.sign(ox) * AUTO.land * hw : goal.x;
+    const ny = Math.abs(oy) > AUTO.zone ? p.y - Math.sign(oy) * AUTO.land * hh : goal.y;
+    const c = clampView(nx, ny, z);
+    if (Math.hypot(c.x - goal.x, c.y - goal.y) < 0.5) return false;
+    // Critical damping needs omega * settle = 5.83 for the 2% band.
+    setGoal({ z, ...c, rect: null }, AUTO.panSettle, AUTO.panZeta, 5.83);
+    return true;
   };
   const stepPhysics = (dt, rx, ry) => {
-    if (auto.mode === 'in') autoFollow();
-    // Zoom keeps the measured spring; pans in auto mode use the softer follow spring.
-    const wf = SPRING.omegaSettle / AUTO.followSettle;
     for (const a of ['z', 'x', 'y']) {
-      const w = auto.mode === 'in' && a !== 'z' ? wf : omega, k = w * w, c = 2 * SPRING.zeta * w, v = 'v' + a;
+      const k = omega * omega, c = 2 * zeta * omega, v = 'v' + a;
       cam[v] += (-k * (cam[a] - goal[a]) - c * cam[v]) * dt; cam[a] += cam[v] * dt;
     }
     const kc = CURSOR.omega ** 2, cc = 2 * CURSOR.zeta * CURSOR.omega;
@@ -263,6 +268,7 @@ export async function createTakeRunner(page, take, studio) {
       if (auto.mode !== 'off') {
         auto.aim = to;
         if (auto.mode === 'wide' && auto.zoomAt === null) auto.zoomAt = frame + Math.round(AUTO.lead * fps);
+        else if (auto.mode === 'in') auto.panAt = frame + Math.round(AUTO.lead * fps);
       } else if (follow(to)) log.push({ line: step.n, step: `follow pan to ${s.keys[s.key] ?? step.selector}`, frame, cameraStart: frame });
     }
     if (s.phase === 'move') {
@@ -321,11 +327,14 @@ export async function createTakeRunner(page, take, studio) {
     if (raw.down || raw.x !== rawPrev.x || raw.y !== rawPrev.y || Math.hypot(drawn.vx, drawn.vy) > 30) auto.lastActive = frame;
     if (auto.zoomAt !== null && frame >= auto.zoomAt) {
       auto.zoomAt = null; auto.mode = 'in';
-      const f = focus(true);
+      const f = aimPoint();
       setGoal({ z: auto.zoom, ...clampView(f.x, f.y, auto.zoom), rect: null });
       log.push({ line: 0, step: `auto zoom in ${auto.zoom}x`, frame, cameraStart: frame });
+    } else if (auto.mode === 'in' && auto.panAt !== null && frame >= auto.panAt) {
+      auto.panAt = null;
+      if (autoPan()) log.push({ line: 0, step: 'auto pan', frame, cameraStart: frame, to: { x: +goal.x.toFixed(1), y: +goal.y.toFixed(1) } });
     } else if (auto.mode === 'in' && frame - auto.lastActive >= Math.round(auto.idle * fps)) {
-      auto.mode = 'wide'; auto.aim = null;
+      auto.mode = 'wide'; auto.aim = null; auto.panAt = null;
       setGoal({ ...wide, rect: null });
       log.push({ line: 0, step: 'auto zoom out', frame, cameraStart: frame });
     }
