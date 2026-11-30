@@ -48,14 +48,8 @@ export const CORNERS = {
 // One soft shadow with sigma 0.035 to 0.048 and drop 0.017 to 0.036 of frame height.
 // Shadow layers are [dx, dy, sigma, alpha]; the first is a tight contact shadow.
 // corner names the CORNERS entry; a take can override it with `corner <name>`.
-// Backdrop parallax. The backdrop is its own layer behind the window with its own camera:
-// scale z^zoom about the same anchor as the window camera. zoom 1 is a backdrop glued to the
-// window; just under 1 the backdrop still zooms and pans with the camera while the window drifts
-// a little against it, so it reads as floating above it. Raj (Nov 30) wants the backdrop to move
-// with the camera; 0.1 (Screen Studio's hero-recording, ss-parallax.md) left it nearly still.
-// pan scales the anchor shift (1 = same model for pans).
-// over: how far an image backdrop is rendered past the frame so a shifted layer still covers it.
-export const PARALLAX = { zoom: 0.85, pan: 1, over: 1.1 };
+// Backdrop zoom and screen-space pan follow the window at the measured fraction.
+export const PARALLAX = { zoom: 0.01, pan: 1, over: 1.1 };
 
 export const LOOK = { pad: 0.14, corner: 'measured', shadow: [[0, 0.003, 0.004, 0.22], [0, 0.024, 0.04, 0.55]] };
 
@@ -349,17 +343,19 @@ window.draw=f=>{
 </script>`;
 }
 
-// Backdrop camera for a window camera {x, y, z}. Same anchor (the point the zoom holds still),
-// scale z^r. cb = R + (c - R) k with k = z (1 - z^-r) / (z - 1), which tends to r at z = 1.
-// A pure pan at zoom z moves the backdrop (z^r - 1) / (z - 1) as far as the window on screen.
+// Zoom about the window's anchor, then apply the independent pan in screen pixels.
 export function backdropCam(cam, W, H, P, image = false) {
   if (!P) return cam;
-  const zb = Math.pow(cam.z, P.zoom), d = cam.z - 1;
-  const k = (Math.abs(d) < 1e-6 ? P.zoom : cam.z * (1 - 1 / zb) / d) * P.pan;
-  // Keep the layer covering the frame: an image is drawn over x over; procedural ones are unbounded.
-  const lim = (R) => image ? Math.max(0, R * (P.over - 1 / zb)) : Infinity;
-  const off = (c, R) => Math.max(-lim(R), Math.min(lim(R), (c - R) * k));
-  return { x: W / 2 + off(cam.x, W / 2), y: H / 2 + off(cam.y, H / 2), z: zb };
+  const zb = cam.z ** P.zoom, d = cam.z - 1;
+  const anchorFactor = Math.abs(d) < 1e-6 ? P.zoom : cam.z * (1 - 1 / zb) / d;
+  const panFactor = P.zoom * P.pan * cam.z / zb;
+  const center = (position, pan, half) => {
+    const offset = (position - half - pan) * anchorFactor + pan * panFactor;
+    // Image backdrops have finite overscan. Procedural backdrops are unbounded.
+    const limit = image ? Math.max(0, half * (P.over - 1 / zb)) : Infinity;
+    return half + Math.max(-limit, Math.min(limit, offset));
+  };
+  return { x: center(cam.x, cam.panX ?? 0, W / 2), y: center(cam.y, cam.panY ?? 0, H / 2), z: zb };
 }
 
 export async function createStudio(browser, take) {

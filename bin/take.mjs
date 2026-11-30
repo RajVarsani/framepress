@@ -34,7 +34,7 @@ export async function parseTake(file) {
     else if ((m = /^style "(.*)"$/.exec(line))) take.style = (take.style ?? '') + m[1];
     else if (line === 'parallax off') take.parallax = null;
     else if ((m = /^parallax (?:zoom )?([\d.]+)(?: pan ([\d.]+))?$/.exec(line))) take.parallax = { ...PARALLAX, zoom: +m[1], pan: m[2] === undefined ? PARALLAX.pan : +m[2] };
-    else if (line.startsWith('parallax')) fail('Use parallax off, or parallax <zoom ratio> [pan <factor>], e.g. parallax 0.85.');
+    else if (line.startsWith('parallax')) fail(`Use parallax off, or parallax <zoom ratio> [pan <factor>], e.g. parallax ${PARALLAX.zoom}.`);
     else if ((m = /^corner (\S+)$/.exec(line))) { if (!(m[1] in CORNERS)) fail(`Unknown corner. Use one of: ${Object.keys(CORNERS).join(', ')}.`); take.corner = m[1]; }
     else if ((m = /^fit (.+?)(?: pad (\d+))?$/.exec(line))) take.fit = { selector: m[1], pad: m[2] ? +m[2] : 12 };
     else if ((m = /^caption "(.*)"(?: for (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'caption', text: m[1], over: m[2] ? seconds(m[2]) : 1.6 });
@@ -94,8 +94,8 @@ export async function createTakeRunner(page, take, studio) {
   const wide = { z: 1, x: L.W / 2, y: L.H / 2 };
   // The spring acts on linear scale: one zeta (1.1) fits both zoom in and zoom out there,
   // while log scale would need 1.24 in and 1.01 out (motion notes, svar.py).
-  const cam = { ...wide, vz: 0, vx: 0, vy: 0 };
-  let goal = { ...wide }, omega = SPRING.omegaSettle / SPRING.settle, zeta = SPRING.zeta;
+  const cam = { ...wide, panX: 0, panY: 0, vz: 0, vx: 0, vy: 0, vpanX: 0, vpanY: 0 };
+  let goal = { ...wide, panX: 0, panY: 0 }, omega = SPRING.omegaSettle / SPRING.settle, zeta = SPRING.zeta;
   const pendingCams = [];
   // Auto camera state. mode: off | wide | in.
   const auto = { mode: 'off', zoom: AUTO.zoom, idle: AUTO.idle, zoomAt: null, panAt: null, lastActive: 0, aim: null };
@@ -154,7 +154,16 @@ export async function createTakeRunner(page, take, studio) {
     return { z: best.z, ...best.c, rect: b, cut: best.cut };
   };
   // One spring for every axis of a move, so the view travels in a straight line.
-  const setGoal = (to, over, z = SPRING.zeta, omegaSettle = SPRING.omegaSettle) => { goal = { z: to.z, x: to.x, y: to.y }; if (to.rect !== undefined) framed = to.rect; omega = omegaSettle / (over ?? SPRING.settle); zeta = z; };
+  const setGoal = (to, over, z = SPRING.zeta, omegaSettle = SPRING.omegaSettle) => {
+    // Same-zoom retargets contribute only pan. A new zoom retargets the anchor.
+    const panning = to.z === goal.z;
+    goal = { z: to.z, x: to.x, y: to.y,
+      panX: panning ? goal.panX + to.x - goal.x : 0,
+      panY: panning ? goal.panY + to.y - goal.y : 0 };
+    if (to.rect !== undefined) framed = to.rect;
+    omega = omegaSettle / (over ?? SPRING.settle);
+    zeta = z;
+  };
   // Subframe physics: camera spring, cursor spring on the raw path, press spring.
   // Auto zoom-in aims at the click the cursor is heading for.
   const aimPoint = () => { const r = auto.aim ?? raw; return studio.toComposite(r.x, r.y); };
@@ -173,7 +182,7 @@ export async function createTakeRunner(page, take, studio) {
     return true;
   };
   const stepPhysics = (dt, rx, ry) => {
-    for (const a of ['z', 'x', 'y']) {
+    for (const a of ['z', 'x', 'y', 'panX', 'panY']) {
       const k = omega * omega, c = 2 * zeta * omega, v = 'v' + a;
       cam[v] += (-k * (cam[a] - goal[a]) - c * cam[v]) * dt; cam[a] += cam[v] * dt;
     }
@@ -353,7 +362,7 @@ export async function createTakeRunner(page, take, studio) {
       const u = j / SUB;
       if (frame > 0) stepPhysics(1 / (fps * SUB), rawPrev.x + (raw.x - rawPrev.x) * u, rawPrev.y + (raw.y - rawPrev.y) * u);
       else Object.assign(drawn, { x: raw.x, y: raw.y });
-      states.push({ cam: { x: cam.x, y: cam.y, z: cam.z }, tip: { x: drawn.x, y: drawn.y }, press, t: u });
+      states.push({ cam: { x: cam.x, y: cam.y, z: cam.z, panX: cam.panX, panY: cam.panY }, tip: { x: drawn.x, y: drawn.y }, press, t: u });
     }
     const vx = (drawn.x - prevDrawnX) * fps; prevDrawnX = drawn.x;
     angle += (REST_ANGLE + 40 * Math.tanh(vx / 400) - angle) * .35;
