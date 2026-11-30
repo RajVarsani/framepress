@@ -1,0 +1,114 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Synthetic desktop</title>
+<!-- A Mac-like desktop for testing studio-video. window.renderAt(t) redraws the UI from the
+     event log at time t: selection, drag, the dropped file, the search field and scrolling.
+     The pointer itself is never drawn; the compositor draws it from the events. -->
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;width:1440px;height:900px;overflow:hidden;font:13px/1.3 -apple-system,"Helvetica Neue",sans-serif;color:#1d1d1f;-webkit-font-smoothing:antialiased;cursor:none}
+body{background:radial-gradient(120% 90% at 20% 10%,#f6b38a 0,#d7657a 35%,#5b3f8f 70%,#22264f 100%)}
+#menubar{position:absolute;inset:0 0 auto;height:24px;background:rgba(246,240,245,.55);backdrop-filter:blur(20px);display:flex;align-items:center;gap:20px;padding:0 14px;font-size:13px}
+#menubar b{font-weight:700}
+#menubar .r{margin-left:auto;display:flex;gap:16px}
+.logo{width:13px;height:13px;border-radius:3px;background:#1d1d1f}
+.deskicon{position:absolute;width:86px;text-align:center;color:#fff;font-size:12px;text-shadow:0 1px 2px rgba(0,0,0,.6)}
+.deskicon .f{width:64px;height:50px;margin:0 auto 4px;border-radius:5px;background:linear-gradient(#7cc4f5,#3d9be3);box-shadow:inset 0 6px 0 #a6d8fa}
+#win{position:absolute;left:170px;top:96px;width:960px;height:600px;border-radius:11px;background:#fff;box-shadow:0 0 0 .5px rgba(0,0,0,.35),0 22px 60px rgba(0,0,0,.45);overflow:hidden;display:grid;grid-template-columns:190px 1fr;grid-template-rows:52px 1fr}
+#side{grid-row:1/3;background:rgba(236,232,240,.96);padding:14px 10px;border-right:1px solid #ddd}
+.lights{display:flex;gap:8px;margin:0 0 22px 4px}.lights i{width:12px;height:12px;border-radius:50%;background:#ff5f57}.lights i+i{background:#febc2e}.lights i+i+i{background:#28c840}
+.sh{font-size:11px;font-weight:600;color:#8a8a8e;margin:14px 8px 4px}
+.si{display:flex;align-items:center;gap:8px;height:26px;padding:0 8px;border-radius:6px;font-size:13px}
+.si .g{width:15px;height:13px;border-radius:3px;background:#3d9be3}
+.si.drop{background:#2f7cf6;color:#fff}.si.drop .g{background:#fff}
+#bar{display:flex;align-items:center;gap:12px;padding:0 14px;border-bottom:1px solid #e4e4e4}
+#bar .nav{color:#a0a0a5;font-size:18px;letter-spacing:10px}
+#bar h1{font-size:15px;font-weight:700;margin:0}
+#share{margin-left:auto;height:28px;padding:0 12px;border-radius:6px;display:flex;align-items:center;color:#555;font-size:12px;border:1px solid #ddd}
+#share.hot{background:#f0f0f2}
+#search{width:210px;height:28px;border-radius:7px;background:#ececef;display:flex;align-items:center;padding:0 10px;color:#8a8a8e;font-size:13px;gap:6px}
+#search.focus{background:#fff;box-shadow:0 0 0 3.5px rgba(47,124,246,.45),0 0 0 1px #2f7cf6 inset;color:#1d1d1f}
+#search .caret{width:1.5px;height:15px;background:#2f7cf6;display:none}#search.focus .caret{display:block}
+#content{position:relative;overflow:hidden}
+#grid{position:absolute;left:0;right:0;top:0;display:grid;grid-template-columns:repeat(6,1fr);padding:20px 18px;row-gap:18px}
+.file{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12px;text-align:center}
+.file .doc{width:54px;height:68px;border-radius:4px;background:#fff;border:1px solid #d5d5d8;box-shadow:0 1px 3px rgba(0,0,0,.12);position:relative;overflow:hidden}
+.file .doc:after{content:"";position:absolute;left:9px;right:9px;top:14px;height:36px;background:repeating-linear-gradient(#cfd3da 0 2px,transparent 2px 7px)}
+.file .doc.pdf{border-top:12px solid #e5534b}.file .doc.img{background:linear-gradient(135deg,#9bd28f,#3b8f6e)}.file .doc.img:after{display:none}
+.file .doc.key{border-top:12px solid #3d7cf5}.file .doc.num{border-top:12px solid #2fa84f}
+.file span{padding:1px 5px;border-radius:4px;max-width:118px}
+.file.sel .doc{outline:3px solid rgba(0,0,0,.12);outline-offset:3px}.file.sel span{background:#2f7cf6;color:#fff}
+.file.gone{visibility:hidden}.file.dim{opacity:.2}
+#ghost{position:absolute;display:none;pointer-events:none;opacity:.75;z-index:5}
+#dock{position:absolute;bottom:6px;left:50%;transform:translateX(-50%);height:66px;padding:8px 10px;border-radius:20px;background:rgba(255,255,255,.28);backdrop-filter:blur(20px);display:flex;gap:9px;box-shadow:0 0 0 .5px rgba(255,255,255,.4) inset}
+#dock i{width:50px;height:50px;border-radius:12px;background:linear-gradient(#fff,#ddd)}
+#dock i:nth-child(2){background:linear-gradient(#6cc4ff,#1f7ae0)}#dock i:nth-child(3){background:linear-gradient(#ffd36b,#f39b1f)}#dock i:nth-child(4){background:linear-gradient(#8de38a,#2fa84f)}#dock i:nth-child(5){background:linear-gradient(#c99bff,#7b4fe0)}#dock i:nth-child(6){background:linear-gradient(#ff8f8f,#e0413b)}
+</style>
+<div id="menubar"><div class="logo"></div><b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span><div class="r"><span>100%</span><span>Mon 30 Nov 10:42</span></div></div>
+<div class="deskicon" style="left:1330px;top:60px"><div class="f"></div>Screenshots</div>
+<div class="deskicon" style="left:1330px;top:160px"><div class="f"></div>Invoices 2026</div>
+<div id="win">
+  <div id="side">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="sh">Favourites</div>
+    <div class="si"><div class="g"></div>Recents</div>
+    <div class="si"><div class="g"></div>Applications</div>
+    <div class="si"><div class="g"></div>Desktop</div>
+    <div class="si"><div class="g"></div>Documents</div>
+    <div class="si"><div class="g"></div>Downloads</div>
+    <div class="sh">Folders</div>
+    <div class="si" id="archive"><div class="g"></div>Archive</div>
+    <div class="si"><div class="g"></div>Clients</div>
+  </div>
+  <div id="bar"><span class="nav">‹›</span><h1>Projects</h1><div id="share">Share</div><div id="search"><span>⌕</span><span id="q">Search</span><span class="caret"></span></div></div>
+  <div id="content"><div id="grid"></div></div>
+</div>
+<div id="ghost"></div>
+<div id="dock"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<script>
+const FILES = [['Brief.key','key'],['Moodboard.png','img'],['Q4 Report.pdf','pdf'],['Budget.numbers','num'],['Notes.txt',''],['Hero shot.png','img'],
+  ['Invoice-Oct.pdf','pdf'],['Pitch v3.key','key'],['Report draft.pdf','pdf'],['Roadmap.numbers','num'],['Call notes.txt',''],['Logo.png','img'],
+  ['Contract.pdf','pdf'],['Sprint report.key','key'],['Team.png','img'],['Hiring.numbers','num'],['Ideas.txt',''],['Banner.png','img'],
+  ['Annual report.pdf','pdf'],['Retro.key','key'],['Photo 041.png','img'],['Costs.numbers','num'],['Todo.txt',''],['Icon.png','img'],
+  ['Weekly report.pdf','pdf'],['Demo.key','key'],['Sketch.png','img'],['Sales.numbers','num'],['Draft.txt',''],['Cover.png','img']];
+FILES.push(...FILES.slice(0, 18).map(([n, k]) => [n.replace('.', ' 2.'), k]));
+grid.innerHTML = FILES.map(([n, k], i) => `<div class="file" id="f${i}" data-name="${n}"><div class="doc ${k}"></div><span>${n}</span></div>`).join('');
+// Set by the generator: the event log and the text typed into the search field.
+window.EVENTS = []; window.TYPED = '';
+const inside = (el, x, y) => { const r = el.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+const fileAt = (x, y) => [...grid.children].find(f => !f.classList.contains('gone') && inside(f.querySelector('.doc'), x, y) || inside(f.querySelector('span'), x, y) && !f.classList.contains('gone'));
+window.renderAt = t => {
+  // Reset, then replay every event up to t.
+  for (const f of grid.children) f.className = 'file';
+  archive.classList.remove('drop'); search.classList.remove('focus'); share.classList.remove('hot'); ghost.style.display = 'none';
+  let sel = null, dragging = null, downAt = null, focus = false, keys = 0, scroll = 0, x = 0, y = 0;
+  grid.style.top = '0px';
+  for (const e of EVENTS) {
+    if (e.t > t) break;
+    x = e.x; y = e.y;
+    if (e.type === 'down') {
+      downAt = { x, y }; focus = inside(search, x, y);
+      const f = fileAt(x, y); sel = f || (focus ? sel : null); dragging = null;
+    } else if (e.type === 'drag' && downAt && sel && Math.hypot(x - downAt.x, y - downAt.y) > 4) dragging = sel;
+    else if (e.type === 'up') {
+      if (dragging && inside(archive, x, y)) { dragging.classList.add('gone'); sel = null; }
+      dragging = null; downAt = null;
+    } else if (e.type === 'key' && focus) keys++;
+    else if (e.type === 'scroll') scroll = Math.max(0, Math.min(grid.scrollHeight - content.clientHeight, scroll + e.dy));
+    for (const f of grid.children) if (f.classList.contains('gone')) f.className = 'file gone';
+  }
+  if (sel) sel.classList.add('sel');
+  if (dragging) {
+    const d = dragging.querySelector('.doc').getBoundingClientRect();
+    ghost.innerHTML = `<div class="file">${dragging.querySelector(".doc").outerHTML}</div>`; ghost.style.display = 'block';
+    ghost.style.left = d.left + x - downAt.x + 'px'; ghost.style.top = d.top + y - downAt.y + 'px';
+    if (inside(archive, x, y)) archive.classList.add('drop');
+  }
+  if (focus) search.classList.add('focus');
+  const typed = TYPED.slice(0, keys);
+  q.textContent = focus ? typed : 'Search';
+  if (typed) for (const f of grid.children) if (!f.dataset.name.toLowerCase().includes(typed.toLowerCase())) f.classList.add('dim');
+  if (inside(share, x, y)) share.classList.add('hot');
+  grid.style.top = -scroll + 'px';
+};
+</script>

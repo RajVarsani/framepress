@@ -110,6 +110,16 @@ While developing, replace `framepress-mcp` with `node /absolute/path/to/framepre
 | `render` | Pass the capture directory and optional look, zoom and parallax to the native video compositor. Returns the MP4 path. |
 | `record_web_take` | Run an existing web take from its `take` file, with optional `out` and `log` paths. Returns the MP4 path. |
 
+## Screen recordings
+
+`bin/studio-video.mjs` gives a capture folder (`screen.mov`, `meta.json`, `events.jsonl` from the native recorder) the same studio look as takes: clicks zoom and pan the camera, the cursor is drawn from the event path with its shape, every frame is 32 blurred subframes, the backdrop follows with parallax.
+
+```sh
+node bin/studio-video.mjs --in capture/ --out clip.mp4 [--look cutting-mat] [--zoom 1.75] [--parallax 0.5] [--aspect 4:5|16:10|1:1|16:9] [--trim 1.5:9]
+```
+
+`examples/synthetic-desktop/make.mjs <dir>` writes a synthetic capture for testing; `--probe --log` plus `check-alignment.mjs` measures the cursor against click points.
+
 ## Frame control
 
 Before loading the page, the recorder replaces main-window `requestAnimationFrame` and `performance.now()`. Every captured frame gets its output timestamp, independent of how long rendering takes. Frames stream into FFmpeg without creating a frame folder. The CLI reports measured rendering speed.

@@ -26,6 +26,17 @@ export const BACKDROPS = {
   // 6. Tempered hardboard pegboard, the wall above a workbench.
   pegboard: { mode: 7, bg: '#b88a5c', grain: .03, shadow: .85 },
 };
+// Built-in cursors on a 360 box (the arrow box is 32 points): a plain arrow for recordings
+// without the chrome arrow, a pointing hand and an I-beam. hot is the hotspot in the 0..1 box.
+const svgUrl = body => `data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="360" height="360" viewBox="0 0 360 360">${body}</svg>`).toString('base64')}`;
+const HAND = '<rect x="9" y="1" width="4" height="13" rx="2"/><rect x="13" y="7" width="3.6" height="8" rx="1.8"/><rect x="16.4" y="8" width="3.6" height="8" rx="1.8"/><rect x="19.8" y="9.5" width="3.4" height="8" rx="1.7"/><path d="M9 12 L23.2 12 L23.2 17 Q23.2 23 18 23.5 L13 23.5 Q10 23.5 8 21 L3.5 15.5 Q2.6 13.8 4.3 13.3 Q5.5 13 7 14.5 L9 16.5 Z"/>';
+const IBEAM = 'M-26 -100 Q-6 -100 0 -86 Q6 -100 26 -100 M0 -86 L0 86 M-26 100 Q-6 100 0 86 Q6 100 26 100 M-15 0 L15 0';
+export const CURSOR_SHAPES = {
+  arrow: { url: svgUrl('<path transform="translate(60,40) scale(9)" d="M1 1 L1 23 L6.5 17.5 L10 25.5 L13.5 24 L10 16.5 L17.5 16.5 Z" fill="#000" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>'), hot: [69 / 360, 49 / 360], flip: false },
+  pointer: { url: svgUrl(`<g transform="translate(60,30) scale(10)" stroke-linejoin="round"><g fill="#fff" stroke="#fff" stroke-width="2.6">${HAND}</g><g fill="#000" stroke="#000" stroke-width="1.4">${HAND}</g><g fill="#fff">${HAND}</g><path d="M13 10.5V14M16.4 11V14.5M19.8 12V15.5" stroke="#000" stroke-width=".7" stroke-linecap="round"/></g>`), hot: [170 / 360, 40 / 360], flip: false },
+  probe: { url: svgUrl('<circle cx="180" cy="180" r="40" fill="#ff0000"/>'), hot: [.5, .5], flip: false },
+  ibeam: { url: svgUrl(`<g transform="translate(180,180)" fill="none" stroke-linecap="round"><path d="${IBEAM}" stroke="#fff" stroke-width="20"/><path d="${IBEAM}" stroke="#000" stroke-width="9"/></g>`), hot: [.5, .5], flip: false },
+};
 const hexRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
 
 // Window corners. radius is a fraction of frame height. nest: the window corner wraps the
@@ -81,7 +92,7 @@ in vec2 a; out vec2 v; void main(){ v = a; gl_Position = vec4(a * 2. - 1., 0, 1)
 const sceneFrag = `#version 300 es
 precision highp float;
 uniform vec2 uRes; uniform vec3 uCam; uniform vec4 uWin, uInset; uniform vec2 uRad; uniform float uSquircle, uPlain, uMode, uGrain, uDim, uOver; uniform vec3 uBgCam; uniform vec3 uBg, uA, uB;
-uniform vec4 uSh0, uSh1; uniform sampler2D uPage, uImg; uniform vec2 uImgSize;
+uniform vec4 uSh0, uSh1; uniform sampler2D uPage, uPrev, uImg; uniform vec2 uImgSize; uniform float uMix;
 out vec4 o;
 float h21(vec2 p){ p = fract(p * vec2(233.34, 851.73)); p += dot(p, p + 23.45); return fract(p.x * p.y); }
 float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
@@ -246,7 +257,8 @@ void main(){
   }
   float dw = sdBox(q - c, hb, uRad);
   vec2 uv = (q - uWin.xy) / uWin.zw;
-  vec3 pg = texture(uPage, uv).rgb;
+  // Recordings blend the previous source frame by subframe time; web takes use uMix 1.
+  vec3 pg = uMix > .999 ? texture(uPage, uv).rgb : mix(texture(uPrev, uv).rgb, texture(uPage, uv).rgb, uMix);
   float cov = clamp(.5 - dw / px, 0., 1.);
   col = mix(col, pg, cov);
   // A hairline where glass meets steel, like a real window edge.
@@ -255,12 +267,13 @@ void main(){
 }`;
 
 const cursorVert = `#version 300 es
-in vec2 a; uniform vec2 uRes, uTip, uOff; uniform float uSize, uAng, uPress; out vec2 v;
+in vec2 a; uniform vec2 uRes, uTip, uOff, uHot; uniform float uSize, uAng, uPress, uFlip; out vec2 v;
 void main(){
-  vec2 l = (vec2(-60., -120.) / 360. + a) * uSize * uPress;
+  // uHot: the hotspot in quad space; uFlip mirrors the image (the chrome arrow is drawn mirrored).
+  vec2 l = (a - uHot) * uSize * uPress;
   float c = cos(uAng), s = sin(uAng);
   vec2 p = uTip + vec2(c * l.x - s * l.y, s * l.x + c * l.y) + uOff;
-  v = vec2(1. - a.x, a.y);
+  v = vec2(uFlip > .5 ? 1. - a.x : a.x, a.y);
   gl_Position = vec4(p.x / uRes.x * 2. - 1., 1. - p.y / uRes.y * 2., 0, 1);
 }`;
 const cursorFrag = `#version 300 es
@@ -277,7 +290,7 @@ void main(){ vec3 c = pow(texelFetch(uAcc, ivec2(gl_FragCoord.xy), 0).rgb, vec3(
   c += (h(gl_FragCoord.xy) + h(gl_FragCoord.yx + 7.) - 1.) / 255.;
   o = vec4(c, 1); }`;
 
-function compositorPage(W, H, cursorDataUrl, plain, bd) {
+function compositorPage(W, H, cursors, plain, bd) {
   return `<!doctype html><meta charset="utf-8"><style>
 html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}
 #cap{position:absolute;left:50%;bottom:${Math.round(H * 0.045)}px;transform:translate(-50%,0);opacity:0;white-space:nowrap;
@@ -287,7 +300,8 @@ box-shadow:0 1px 0 rgba(255,255,255,.10) inset,0 0 0 1px rgba(255,255,255,.06),0
 font:500 ${Math.round(W * 0.0225)}px/1.2 "SF Mono",ui-monospace,Menlo,monospace;letter-spacing:-.01em;color:#f2f3ee;-webkit-font-smoothing:antialiased}
 #cap b{font:600 ${Math.round(W * 0.0175)}px/1 -apple-system,"Helvetica Neue",sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#f5c542}
 #cap i{font-style:normal;color:#9da29a}
-</style><canvas id="c" width="${W}" height="${H}"></canvas><div id="cap"></div>
+#dbg{position:absolute;left:0;top:0}
+</style><canvas id="c" width="${W}" height="${H}"></canvas><div id="cap"></div><svg id="dbg" width="${W}" height="${H}"></svg>
 <script>
 const W=${W},H=${H},PLAIN=${plain},BD=${JSON.stringify(bd)};
 const gl=c.getContext('webgl2',{antialias:false,preserveDrawingBuffer:true,premultipliedAlpha:false});
@@ -305,15 +319,18 @@ const tex=(mip)=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);
 const target=fmt=>{const t=tex(false);gl.texImage2D(gl.TEXTURE_2D,0,fmt,W,H,0,gl.RGBA,fmt===gl.RGBA16F?gl.HALF_FLOAT:gl.UNSIGNED_BYTE,null);
   const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,t,0);return{t,f}};
 const sub=target(gl.RGBA8),acc=target(gl.RGBA16F);
-const pageTex=tex(true),curTex=tex(true);
-let curReady=null;
-if(${!!cursorDataUrl}){const im=new Image();im.src=${JSON.stringify(cursorDataUrl || '')};curReady=im.decode().then(()=>{gl.bindTexture(gl.TEXTURE_2D,curTex);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);gl.generateMipmap(gl.TEXTURE_2D)})}
+let pageTex=tex(true),prevTex=tex(true);
+// Cursor shapes: {name: {url, hot: [x, y] in the image's 0..1 box, flip}}. The first is the default.
+const CUR=${JSON.stringify(cursors)},curTex={};
+const curReady=Promise.all(Object.entries(CUR).map(([k,c])=>{const t=curTex[k]=tex(true),im=new Image();im.src=c.url;return im.decode().then(()=>{gl.bindTexture(gl.TEXTURE_2D,t);
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);gl.generateMipmap(gl.TEXTURE_2D)})}));
+const curDefault=Object.keys(CUR)[0];
 const imgTex=tex(true);let imgReady=null,imgSize=[1,1];
 if(BD.image){const im=new Image();im.src=BD.image;imgReady=im.decode().then(()=>{imgSize=[im.naturalWidth,im.naturalHeight];gl.bindTexture(gl.TEXTURE_2D,imgTex);
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);gl.generateMipmap(gl.TEXTURE_2D)})}
 window.ready=Promise.all([curReady,imgReady]);
-window.setPage=async b64=>{const bin=Uint8Array.from(atob(b64),ch=>ch.charCodeAt(0));const bmp=await createImageBitmap(new Blob([bin],{type:'image/jpeg'}));
+// keep: the current page becomes the previous one, for subframe blending of recordings.
+window.setPage=async(b64,keep)=>{if(keep)[pageTex,prevTex]=[prevTex,pageTex];const bin=Uint8Array.from(atob(b64),ch=>ch.charCodeAt(0));const bmp=await createImageBitmap(new Blob([bin],{type:'image/jpeg'}));
   gl.bindTexture(gl.TEXTURE_2D,pageTex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,bmp);gl.generateMipmap(gl.TEXTURE_2D);bmp.close()};
 window.draw=f=>{
   gl.viewport(0,0,W,H);
@@ -324,10 +341,11 @@ window.draw=f=>{
     let u=P.scene.u;gl.useProgram(P.scene.p);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,pageTex);gl.uniform1i(u.uPage,0);
     gl.uniform2f(u.uRes,W,H);gl.uniform3f(u.uCam,s.cam.x,s.cam.y,s.cam.z);gl.uniform3f(u.uBgCam,s.bg.x,s.bg.y,s.bg.z);gl.uniform1f(u.uOver,f.over);gl.uniform4f(u.uWin,f.win.x,f.win.y,f.win.w,f.win.h);
     gl.uniform2fv(u.uRad,f.corner.radius);gl.uniform4fv(u.uInset,f.corner.inset);gl.uniform1f(u.uSquircle,f.corner.squircle);gl.uniform1f(u.uPlain,PLAIN);gl.uniform1f(u.uMode,BD.mode);gl.uniform3fv(u.uBg,BD.bg);gl.uniform3fv(u.uA,BD.a);gl.uniform3fv(u.uB,BD.b);gl.uniform1f(u.uGrain,BD.grain);gl.uniform1f(u.uDim,BD.dim);
-    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,imgTex);gl.uniform1i(u.uImg,1);gl.uniform2fv(u.uImgSize,imgSize);gl.activeTexture(gl.TEXTURE0);gl.uniform4fv(u.uSh0,f.shadow[0]);gl.uniform4fv(u.uSh1,f.shadow[1]);
+    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,imgTex);gl.uniform1i(u.uImg,1);gl.uniform2fv(u.uImgSize,imgSize);gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,s.mix===undefined?pageTex:prevTex);gl.uniform1i(u.uPrev,2);gl.uniform1f(u.uMix,s.mix??1);
+    gl.activeTexture(gl.TEXTURE0);gl.uniform4fv(u.uSh0,f.shadow[0]);gl.uniform4fv(u.uSh1,f.shadow[1]);
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
-    if(s.cursor){u=P.cursor.u;gl.useProgram(P.cursor.p);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
-      gl.bindTexture(gl.TEXTURE_2D,curTex);gl.uniform1i(u.uTex,0);gl.uniform2f(u.uRes,W,H);
+    if(s.cursor&&curDefault){u=P.cursor.u;gl.useProgram(P.cursor.p);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+      const k=CUR[s.cursor.shape]?s.cursor.shape:curDefault;gl.bindTexture(gl.TEXTURE_2D,curTex[k]);gl.uniform1i(u.uTex,0);gl.uniform2f(u.uRes,W,H);gl.uniform2fv(u.uHot,CUR[k].hot);gl.uniform1f(u.uFlip,CUR[k].flip?1:0);
       const C=s.cursor;gl.uniform2f(u.uTip,C.x,C.y);gl.uniform1f(u.uSize,C.size);gl.uniform1f(u.uAng,C.angle*Math.PI/180);gl.uniform1f(u.uPress,C.press);
       for(const [oy,bias,a] of [[C.size*.09,2.2,.19],[C.size*.28,3.6,.13],[0,0,0]]){gl.uniform2f(u.uOff,0,oy);gl.uniform1f(u.uBias,bias);gl.uniform1f(u.uShadow,a);gl.drawArrays(gl.TRIANGLE_STRIP,0,4)}}
     gl.bindFramebuffer(gl.FRAMEBUFFER,acc.f);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
@@ -338,6 +356,8 @@ window.draw=f=>{
   const cap=document.getElementById('cap');
   if(f.caption){if(cap.dataset.html!==f.caption.html){cap.innerHTML=f.caption.html;cap.dataset.html=f.caption.html}
     cap.style.opacity=f.caption.alpha;cap.style.transform='translate(-50%,'+((1-f.caption.alpha)*10).toFixed(2)+'px)'}else cap.style.opacity=0;
+  // Debug marks: a crosshair and a 2 px ring on each point, for checking cursor alignment.
+  dbg.innerHTML=(f.marks||[]).map(m=>'<g stroke="#ff2a6d" fill="none" stroke-width="1"><path d="M'+(m.x-14)+' '+m.y+'h10M'+(m.x+4)+' '+m.y+'h10M'+m.x+' '+(m.y-14)+'v10M'+m.x+' '+(m.y+4)+'v10"/><circle cx="'+m.x+'" cy="'+m.y+'" r="2"/></g>').join('');
   gl.finish();
 };
 </script>`;
@@ -360,13 +380,19 @@ export function backdropCam(cam, W, H, P, image = false) {
 
 export async function createStudio(browser, take) {
   const L = layoutFor(take);
-  const cursorUrl = take.cursor ? `data:image/png;base64,${(await readFile(take.cursor)).toString('base64')}` : null;
+  // The take's cursor image is the arrow; recordings also get a hand and an I-beam.
+  const cursors = {};
+  if (take.cursor) cursors.arrow = { url: `data:image/png;base64,${(await readFile(take.cursor)).toString('base64')}`, hot: [60 / 360, 120 / 360], flip: true };
+  else if (take.cursorShapes) cursors.arrow = CURSOR_SHAPES.arrow;
+  if (take.cursorShapes) Object.assign(cursors, { pointer: CURSOR_SHAPES.pointer, ibeam: CURSOR_SHAPES.ibeam });
+  // Alignment probe: every shape becomes a dot centred on its hotspot.
+  if (take.probe) { for (const k in cursors) delete cursors[k]; cursors.arrow = CURSOR_SHAPES.probe; }
   const page = await browser.newPage({ viewport: { width: L.W, height: L.H }, deviceScaleFactor: 1 });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   const preset = /^#/.test(take.backdrop) ? { mode: 1, bg: take.backdrop, shadow: .8 } : BACKDROPS[take.backdrop] ?? BACKDROPS[DEFAULT_BACKDROP];
   const image = preset.image && `data:image/jpeg;base64,${(await readFile(fileURLToPath(new URL(`../assets/backdrops/${preset.image}`, import.meta.url)))).toString('base64')}`;
   const bd = { mode: preset.mode, image, grain: preset.grain ?? 0, dim: preset.dim ?? 1, ...Object.fromEntries(['bg', 'a', 'b'].map(k => [k, hexRgb(preset[k] ?? '#000000')])) };
-  await page.setContent(compositorPage(L.W, L.H, cursorUrl, take.backdrop === 'none' ? 1 : 0, bd));
+  await page.setContent(compositorPage(L.W, L.H, cursors, take.backdrop === 'none' ? 1 : 0, bd));
   await page.evaluate(() => window.ready);
   if (errors.length) throw Error(`Compositor: ${errors.join('\n')}`);
   const P = take.parallax === undefined ? PARALLAX : take.parallax, over = P ? P.over : 1;
@@ -375,8 +401,9 @@ export async function createStudio(browser, take) {
     layout: L,
     // Page CSS point to composite point.
     toComposite: (x, y) => ({ x: L.win.x + (x - L.clip.x) * L.s0, y: L.win.y + (y - L.clip.y) * L.s0 }),
-    async render(pageJpeg, frame) {
-      await page.evaluate(b64 => window.setPage(b64), pageJpeg);
+    // keepPrev: the last page stays bound as the previous frame (recordings).
+    async render(pageJpeg, frame, keepPrev = false) {
+      if (pageJpeg) await page.evaluate(([b64, keep]) => window.setPage(b64, keep), [pageJpeg, keepPrev]);
       await page.evaluate(f => window.draw(f), { ...frame, subs: frame.subs.map(s => ({ ...s, bg: backdropCam(s.cam, L.W, L.H, P, !!image) })), win: L.win, corner: L.corner, shadow, over });
       if (errors.length) throw Error(`Compositor: ${errors.join('\n')}`);
       // Playwright's capture covers the whole output; a raw CDP clip came back cropped.
