@@ -32,6 +32,9 @@ export async function parseTake(file) {
     else if ((m = /^style "(.*)"$/.exec(line))) take.style = (take.style ?? '') + m[1];
     else if ((m = /^fit (.+?)(?: pad (\d+))?$/.exec(line))) take.fit = { selector: m[1], pad: m[2] ? +m[2] : 12 };
     else if ((m = /^caption "(.*)"(?: for (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'caption', text: m[1], over: m[2] ? seconds(m[2]) : 1.6 });
+    // Auto camera: clicks zoom in toward the cursor, the camera follows the cursor while
+    // zoomed and pulls back after an idle pause. Scripted camera cues still work alongside.
+    else if ((m = /^camera auto(?: zoom ([\d.]+))?(?: idle (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'auto', zoom: m[1] ? +m[1] : AUTO.zoom, idle: m[2] ? seconds(m[2]) : AUTO.idle });
     else if ((m = /^camera (?:on (.+?)(?: pad (\d+))?|(wide))(?: over (\S+))?(?: after (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'camera', selector: m[1], pad: m[2] ? +m[2] : 24, over: m[4] ? seconds(m[4]) : null, after: m[5] ? seconds(m[5]) : 0 });
     else if ((m = /^type (\S+) on (.+)$/.exec(line))) take.steps.push({ n, line, kind: 'type', text: m[1], selector: m[2] });
     else if ((m = /^click (.+)$/.exec(line))) take.steps.push({ n, line, kind: 'type', text: null, selector: m[1] });
@@ -39,7 +42,7 @@ export async function parseTake(file) {
     else if (line === 'release') take.steps.push({ n, line, kind: 'release' });
     else if ((m = /^pause (\S+)$/.exec(line))) take.steps.push({ n, line, kind: 'pause', over: seconds(m[1]) });
     else if ((m = /^wait until (?:js (.+?)|(.+?) reads "(.*)")(?: timeout (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'wait', js: m[1], selector: m[2], reads: m[3], timeout: m[4] ? seconds(m[4]) : 15 });
-    else fail('Unknown step. Steps: open, viewport, fit, output, backdrop, fps, seed, cursor, style, caption, camera on A [+ B] [pad] [over] [after], type ... on, click, hold [at] [for], release, wait until, pause.');
+    else fail('Unknown step. Steps: open, viewport, fit, output, backdrop, fps, seed, cursor, style, caption, camera on A [+ B] [pad] [over] [after], camera auto [zoom Z] [idle S], type ... on, click, hold [at] [for], release, wait until, pause.');
   });
   if (!take.url) throw Error('A take needs an "open <url or path>" line.');
   take.output ??= [take.width, take.height];
@@ -59,7 +62,14 @@ export const PRESS = { depth: 0.93, omega: 16, hold: 0.16 };
 // Follow: no continuous follow; pan only when the cursor heads past 0.65 of the half-view,
 // landing it at 0.3 (measured trigger 0.6 to 0.7, landing 0.2 to 0.4).
 export const FOLLOW = { trigger: 0.65, land: 0.3 };
-const MAX_ZOOM = 2, SUB = 16, SHUTTER = 0.75, CURSOR_SHUTTER = 0.4;
+// Auto camera (Screen Studio style): zoom starts 0.2 s after the cursor sets off for a
+// click (measured 0.12 to 0.25 s), held zoom 1.75 to 2x, zoom out 0.45 s after the last
+// action (measured 0.44 s). While zoomed the view chases a focus point between the drawn
+// cursor and where it is heading, with a dead zone of `dead` of the half-view, on its own
+// softer spring so pans read as the camera following the hand.
+export const AUTO = { zoom: 1.9, idle: 0.45, lead: 0.2, ahead: 1, dead: 0.1, followSettle: 0.5 };
+// Motion blur: 32 subframes across a full-frame shutter so pans smear visibly at feed size.
+const MAX_ZOOM = 2, SUB = 32, SHUTTER = 1.0, CURSOR_SHUTTER = 0.85;
 const REST_ANGLE = -135 - Math.atan2(120 - 178, (360 - 300) - (360 - 149)) * 180 / Math.PI;
 const minJerk = u => u <= 0 ? 0 : u >= 1 ? 1 : u * u * u * (10 + u * (-15 + 6 * u));
 const mulberry32 = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
@@ -77,6 +87,8 @@ export async function createTakeRunner(page, take, studio) {
   const cam = { ...wide, vz: 0, vx: 0, vy: 0 };
   let goal = { ...wide }, omega = SPRING.omegaSettle / SPRING.settle;
   const pendingCams = [];
+  // Auto camera state. mode: off | wide | in.
+  const auto = { mode: 'off', zoom: AUTO.zoom, idle: AUTO.idle, zoomAt: null, lastActive: 0, aim: null };
   // raw: where the real mouse is. drawn: what the viewer sees, the raw path through a spring.
   const C = take.clip ?? { x: 0, y: 0, width: take.width, height: take.height };
   const start = { x: C.x + C.width * .86, y: C.y + C.height * .93 };
@@ -133,9 +145,27 @@ export async function createTakeRunner(page, take, studio) {
   };
   const setGoal = (to, over) => { goal = { z: to.z, x: to.x, y: to.y }; if (to.rect !== undefined) framed = to.rect; omega = SPRING.omegaSettle / (over ?? SPRING.settle); };
   // Subframe physics: camera spring, cursor spring on the raw path, press spring.
+  // Follow focus: the real mouse, which leads the drawn cursor smoothly along its path.
+  // The zoom-in instead aims between the cursor and the click it is heading for.
+  const focus = (toAim = false) => {
+    const d = studio.toComposite(drawn.x, drawn.y), r = toAim && auto.aim ? auto.aim : raw, a = studio.toComposite(r.x, r.y);
+    return { x: d.x + (a.x - d.x) * AUTO.ahead, y: d.y + (a.y - d.y) * AUTO.ahead };
+  };
+  // Dead-zone follow: move the goal only by how far the focus sits outside the zone.
+  const autoFollow = () => {
+    const f = focus(), hw = L.W / goal.z / 2, hh = L.H / goal.z / 2;
+    const ex = f.x - goal.x, ey = f.y - goal.y, dx = AUTO.dead * hw, dy = AUTO.dead * hh;
+    const nx = Math.abs(ex) > dx ? f.x - Math.sign(ex) * dx : goal.x, ny = Math.abs(ey) > dy ? f.y - Math.sign(ey) * dy : goal.y;
+    Object.assign(goal, clampView(nx, ny, goal.z));
+  };
   const stepPhysics = (dt, rx, ry) => {
-    const k = omega * omega, c = 2 * SPRING.zeta * omega;
-    for (const a of ['z', 'x', 'y']) { const v = 'v' + a; cam[v] += (-k * (cam[a] - goal[a]) - c * cam[v]) * dt; cam[a] += cam[v] * dt; }
+    if (auto.mode === 'in') autoFollow();
+    // Zoom keeps the measured spring; pans in auto mode use the softer follow spring.
+    const wf = SPRING.omegaSettle / AUTO.followSettle;
+    for (const a of ['z', 'x', 'y']) {
+      const w = auto.mode === 'in' && a !== 'z' ? wf : omega, k = w * w, c = 2 * SPRING.zeta * w, v = 'v' + a;
+      cam[v] += (-k * (cam[a] - goal[a]) - c * cam[v]) * dt; cam[a] += cam[v] * dt;
+    }
     const kc = CURSOR.omega ** 2, cc = 2 * CURSOR.zeta * CURSOR.omega;
     drawn.vx += (-kc * (drawn.x - rx) - cc * drawn.vx) * dt; drawn.x += drawn.vx * dt;
     drawn.vy += (-kc * (drawn.y - ry) - cc * drawn.vy) * dt; drawn.y += drawn.vy * dt;
@@ -185,6 +215,7 @@ export async function createTakeRunner(page, take, studio) {
       if (!step.after) { fireCams(frame); }
       return null;
     }
+    if (step.kind === 'auto') { Object.assign(auto, { mode: goal.z > 1.05 ? 'in' : 'wide', zoom: Math.min(MAX_ZOOM, step.zoom), idle: step.idle, lastActive: frame }); record(step, frame); return null; }
     if (step.kind === 'caption') { record(step, frame); captions.push({ text: step.text, from: frame, to: frame + Math.round(step.over * fps) }); return null; }
     if (step.kind === 'pause') return { until: frame + Math.round(step.over * fps) };
     if (step.kind === 'type') { record(step, frame); return { keys: step.text === null ? [null] : [...step.text], key: 0, phase: 'aim' }; }
@@ -229,7 +260,10 @@ export async function createTakeRunner(page, take, studio) {
     if (s.phase === 'aim') {
       const to = await target(step.selector, s.keys[s.key], step.at ?? null);
       s.move = planMove(to, s); s.phase = 'move';
-      if (follow(to)) log.push({ line: step.n, step: `follow pan to ${s.keys[s.key] ?? step.selector}`, frame, cameraStart: frame });
+      if (auto.mode !== 'off') {
+        auto.aim = to;
+        if (auto.mode === 'wide' && auto.zoomAt === null) auto.zoomAt = frame + Math.round(AUTO.lead * fps);
+      } else if (follow(to)) log.push({ line: step.n, step: `follow pan to ${s.keys[s.key] ?? step.selector}`, frame, cameraStart: frame });
     }
     if (s.phase === 'move') {
       const m = s.move;
@@ -276,9 +310,26 @@ export async function createTakeRunner(page, take, studio) {
         if (!(await advance(step, state.s, frame))) break;
         state = null; index++;
       }
+      autoCamera(frame);
       return pose(frame);
     },
   };
+
+  // Zoom in when a click's travel has run for the lead time; zoom out after an idle pause.
+  function autoCamera(frame) {
+    if (auto.mode === 'off') return;
+    if (raw.down || raw.x !== rawPrev.x || raw.y !== rawPrev.y || Math.hypot(drawn.vx, drawn.vy) > 30) auto.lastActive = frame;
+    if (auto.zoomAt !== null && frame >= auto.zoomAt) {
+      auto.zoomAt = null; auto.mode = 'in';
+      const f = focus(true);
+      setGoal({ z: auto.zoom, ...clampView(f.x, f.y, auto.zoom), rect: null });
+      log.push({ line: 0, step: `auto zoom in ${auto.zoom}x`, frame, cameraStart: frame });
+    } else if (auto.mode === 'in' && frame - auto.lastActive >= Math.round(auto.idle * fps)) {
+      auto.mode = 'wide'; auto.aim = null;
+      setGoal({ ...wide, rect: null });
+      log.push({ line: 0, step: 'auto zoom out', frame, cameraStart: frame });
+    }
+  }
 
   // Integrate SUB subframes across this frame; draw the ones inside the shutter.
   function pose(frame) {
