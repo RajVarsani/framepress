@@ -25,11 +25,40 @@ export const BACKDROPS = {
 };
 const hexRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
 
-// Window frame proportions as fractions of the output's short side, measured on public
-// Screen Studio exports: 10% top and bottom padding, corner radius about 0.7% of frame
-// height, one soft shadow with sigma 0.035 to 0.048 and drop 0.017 to 0.036 of frame height.
+// Window corners. radius is a fraction of frame height. nest: the window corner wraps the
+// fitted element's own corner (element radius + fit gap), so the two curves are concentric.
+// hug: no visible frame, the window shrinks to the fitted element and takes its radius, so
+// the element floats on the backdrop with the shadow under its own shape. squircle: a
+// superellipse corner (continuous curvature, like macOS windows) instead of a circular arc.
+// nest and hug need a `fit`; without one they fall back to measured.
+export const CORNERS = {
+  measured: { radius: 0.007 }, // Screen Studio exports: about 5 px at 720p.
+  medium: { radius: 0.02 },
+  large: { radius: 0.035 },
+  concentric: { nest: true },
+  frameless: { hug: true },
+  squircle: { radius: 0.045, squircle: true },
+};
+
+// Window frame proportions as fractions of the output's short side. Screen Studio exports
+// measure 10% top and bottom padding; 14% leaves more backdrop around a tall fitted device.
+// One soft shadow with sigma 0.035 to 0.048 and drop 0.017 to 0.036 of frame height.
 // Shadow layers are [dx, dy, sigma, alpha]; the first is a tight contact shadow.
-export const LOOK = { pad: 0.10, radius: 0.009, shadow: [[0, 0.003, 0.004, 0.22], [0, 0.024, 0.04, 0.55]] };
+// corner names the CORNERS entry; a take can override it with `corner <name>`.
+export const LOOK = { pad: 0.14, corner: 'measured', shadow: [[0, 0.003, 0.004, 0.22], [0, 0.024, 0.04, 0.55]] };
+
+function cornerFor(take, s0, H) {
+  const k = CORNERS[take.corner ?? LOOK.corner] ?? CORNERS.measured, f = take.fit;
+  const none = { radius: [0, 0], inset: [0, 0, 0, 0], squircle: 0 };
+  if (take.backdrop === 'none') return none;
+  if ((k.nest || k.hug) && f?.radii && f.gap) {
+    const [tl, tr, br, bl] = f.radii, top = (tl + tr) / 2, bottom = (br + bl) / 2, g = f.gap;
+    if (k.hug) return { ...none, radius: [top * s0, bottom * s0], inset: [g.l, g.t, g.r, g.b].map(v => v * s0) };
+    return { ...none, radius: [(top + g.t) * s0, (bottom + g.b) * s0] };
+  }
+  const r = (k.radius ?? CORNERS.measured.radius) * H;
+  return { ...none, radius: [r, r], squircle: k.squircle ? 1 : 0 };
+}
 
 export function layoutFor(take) {
   const [W, H] = take.output, C = take.clip ?? { x: 0, y: 0, width: take.width, height: take.height }, aspect = C.width / C.height;
@@ -37,7 +66,7 @@ export function layoutFor(take) {
   let w = W - 2 * pad, h = w / aspect;
   if (h > H - 2 * pad) { h = H - 2 * pad; w = h * aspect; }
   const win = { x: (W - w) / 2, y: (H - h) / 2, w, h };
-  return { W, H, win, clip: C, s0: w / C.width, radius: take.backdrop === 'none' ? 0 : LOOK.radius * Math.min(W, H) };
+  return { W, H, win, clip: C, s0: w / C.width, corner: cornerFor(take, w / C.width, H) };
 }
 
 const vert = `#version 300 es
@@ -45,13 +74,16 @@ in vec2 a; out vec2 v; void main(){ v = a; gl_Position = vec4(a * 2. - 1., 0, 1)
 
 const sceneFrag = `#version 300 es
 precision highp float;
-uniform vec2 uRes; uniform vec3 uCam; uniform vec4 uWin; uniform float uRad, uPlain, uMode, uGrain, uDim; uniform vec3 uBg, uA, uB;
+uniform vec2 uRes; uniform vec3 uCam; uniform vec4 uWin, uInset; uniform vec2 uRad; uniform float uSquircle, uPlain, uMode, uGrain, uDim; uniform vec3 uBg, uA, uB;
 uniform vec4 uSh0, uSh1; uniform sampler2D uPage, uImg; uniform vec2 uImgSize;
 out vec4 o;
 float h21(vec2 p){ p = fract(p * vec2(233.34, 851.73)); p += dot(p, p + 23.45); return fract(p.x * p.y); }
 float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
   return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
-float sdBox(vec2 p, vec2 b, float r){ vec2 q = abs(p) - b + r; return length(max(q, 0.)) + min(max(q.x, q.y), 0.) - r; }
+// Rounded box with its own top and bottom radius; superellipse corners when uSquircle is set.
+float sdBox(vec2 p, vec2 b, vec2 rr){ float r = p.y < 0. ? rr.x : rr.y; vec2 q = abs(p) - b + r, m = max(q, 0.);
+  float l = uSquircle > .5 ? pow(pow(m.x, 5.) + pow(m.y, 5.), .2) : length(m);
+  return l + min(max(q.x, q.y), 0.) - r; }
 float erf_(float x){ float a = .147, x2 = x * x; return sign(x) * sqrt(1. - exp(-x2 * (1.2732 + a * x2) / (1. + a * x2))); }
 // Brushed stainless: long anisotropic streaks under a soft studio key light.
 vec3 backdrop(vec2 q){
@@ -194,7 +226,8 @@ void main(){
   vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
   vec2 q = (p - uRes * .5) / uCam.z + uCam.xy;
   float px = 1. / uCam.z;
-  vec2 c = uWin.xy + uWin.zw * .5, hb = uWin.zw * .5;
+  // The visible shape is the window inset by uInset (left, top, right, bottom); the page still maps to uWin.
+  vec2 c = uWin.xy + uWin.zw * .5 + (uInset.xy - uInset.zw) * .5, hb = uWin.zw * .5 - (uInset.xy + uInset.zw) * .5;
   vec3 col = uPlain > .5 ? vec3(1) : backdropFor(q);
   // Film grain sits on the glass, not the scene: screen space, so it never scales with zoom.
   col *= 1. + (h21(gl_FragCoord.xy * .913 + 17.) + h21(gl_FragCoord.yx * 1.37 + 3.) - 1.) * uGrain;
@@ -284,7 +317,7 @@ window.draw=f=>{
     gl.bindFramebuffer(gl.FRAMEBUFFER,sub.f);gl.disable(gl.BLEND);
     let u=P.scene.u;gl.useProgram(P.scene.p);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,pageTex);gl.uniform1i(u.uPage,0);
     gl.uniform2f(u.uRes,W,H);gl.uniform3f(u.uCam,s.cam.x,s.cam.y,s.cam.z);gl.uniform4f(u.uWin,f.win.x,f.win.y,f.win.w,f.win.h);
-    gl.uniform1f(u.uRad,f.radius);gl.uniform1f(u.uPlain,PLAIN);gl.uniform1f(u.uMode,BD.mode);gl.uniform3fv(u.uBg,BD.bg);gl.uniform3fv(u.uA,BD.a);gl.uniform3fv(u.uB,BD.b);gl.uniform1f(u.uGrain,BD.grain);gl.uniform1f(u.uDim,BD.dim);
+    gl.uniform2fv(u.uRad,f.corner.radius);gl.uniform4fv(u.uInset,f.corner.inset);gl.uniform1f(u.uSquircle,f.corner.squircle);gl.uniform1f(u.uPlain,PLAIN);gl.uniform1f(u.uMode,BD.mode);gl.uniform3fv(u.uBg,BD.bg);gl.uniform3fv(u.uA,BD.a);gl.uniform3fv(u.uB,BD.b);gl.uniform1f(u.uGrain,BD.grain);gl.uniform1f(u.uDim,BD.dim);
     gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,imgTex);gl.uniform1i(u.uImg,1);gl.uniform2fv(u.uImgSize,imgSize);gl.activeTexture(gl.TEXTURE0);gl.uniform4fv(u.uSh0,f.shadow[0]);gl.uniform4fv(u.uSh1,f.shadow[1]);
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     if(s.cursor){u=P.cursor.u;gl.useProgram(P.cursor.p);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
@@ -322,7 +355,7 @@ export async function createStudio(browser, take) {
     toComposite: (x, y) => ({ x: L.win.x + (x - L.clip.x) * L.s0, y: L.win.y + (y - L.clip.y) * L.s0 }),
     async render(pageJpeg, frame) {
       await page.evaluate(b64 => window.setPage(b64), pageJpeg);
-      await page.evaluate(f => window.draw(f), { ...frame, win: L.win, radius: L.radius, shadow });
+      await page.evaluate(f => window.draw(f), { ...frame, win: L.win, corner: L.corner, shadow });
       if (errors.length) throw Error(`Compositor: ${errors.join('\n')}`);
       // Playwright's capture covers the whole output; a raw CDP clip came back cropped.
       return (await page.screenshot({ type: 'jpeg', quality: 97 })).toString('base64');

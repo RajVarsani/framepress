@@ -99,6 +99,10 @@ try {
     if (!b) throw Error(`fit: no visible element for "${take.fit.selector}"`);
     const p = take.fit.pad, x = Math.max(0, Math.floor(b.x - p)), y = Math.max(0, Math.floor(b.y - p));
     take.clip = { x, y, width: Math.min(width - x, Math.ceil(b.width + 2 * p)), height: Math.min(height - y, Math.ceil(b.height + 2 * p)) };
+    // The element's own corners and its gap to the clip edge, for nested or frameless window corners.
+    take.fit.radii = await page.locator(take.fit.selector).first().evaluate(e => { const s = getComputedStyle(e);
+      return ['borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomRightRadius', 'borderBottomLeftRadius'].map(k => parseFloat(s[k]) || 0); });
+    take.fit.gap = { l: b.x - x, t: b.y - y, r: x + take.clip.width - b.x - b.width, b: y + take.clip.height - b.y - b.height };
   }
   const studio = take && await createStudio(browser, take);
   const runner = take && await createTakeRunner(page, take, studio);
