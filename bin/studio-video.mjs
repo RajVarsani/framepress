@@ -12,17 +12,24 @@ import { realpathSync } from 'node:fs';
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { BACKDROPS, CORNERS, DEFAULT_BACKDROP, PARALLAX, createStudio } from './studio.mjs';
+import { BACKDROPS, CORNERS, LOOK, PARALLAX, createStudio } from './studio.mjs';
 import { MAX_ZOOM, createRig } from './camera.mjs';
 
-const ASPECTS = { '4:5': [1080, 1350], '16:10': [1920, 1200], '1:1': [1080, 1080], '16:9': [1920, 1080] };
+const ASPECTS = { '16:9': [1920, 1080], '16:10': [1920, 1200], '4:5': [1080, 1350], '1:1': [1080, 1080] };
+// Wide frames: Screen Studio's 1080p export keeps 8.0 to 8.3% of the height above and below
+// the recording (its 720p exports 10 to 10.8%), so a 16:10 desktop fills 84% of the height.
+// Tall and square frames keep the studio pad.
+export const VIDEO_PAD = { '16:9': 0.08, '16:10': 0.08 };
+export const VIDEO_LOOK = 'acid-forest';
 const help = `framepress-video --in <capture dir> --out <file.mp4> [options]
-  --look cutting-mat     Backdrop: none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}
+  --look ${VIDEO_LOOK.padEnd(15)}Backdrop: none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}
   --corner measured      Window corner: ${Object.keys(CORNERS).join(', ')}
   --zoom 1.75            Auto zoom on clicks (up to ${MAX_ZOOM})
   --idle 0.45            Seconds without activity before zooming out
   --parallax 0.5         Backdrop follows the camera at this ratio; 'off' pins it
-  --aspect 4:5           ${Object.keys(ASPECTS).join(' | ')}
+  --aspect 16:9          ${Object.keys(ASPECTS).join(' | ')}
+  --pad 0.08             Padding around the recording, as a fraction of the short side
+                         (default 0.08 for 16:9 and 16:10, ${LOOK.pad} otherwise)
   --trim a:b             Seconds of the recording to keep, e.g. 1.5:9 or 2:
   --cursor arrow.png     Arrow image (360 px box, tip at 60,120 mirrored, like the chrome arrow);
                          default FRAMEPRESS_CURSOR, else a built-in arrow
@@ -135,9 +142,9 @@ async function* jpegFrames(stream) {
 
 async function main() {
   const { values: v } = parseArgs({ options: {
-    in: { type: 'string' }, out: { type: 'string' }, look: { type: 'string', default: DEFAULT_BACKDROP }, corner: { type: 'string', default: 'measured' },
+    in: { type: 'string' }, out: { type: 'string' }, look: { type: 'string', default: VIDEO_LOOK }, corner: { type: 'string', default: 'measured' },
     zoom: { type: 'string', default: '1.75' }, idle: { type: 'string', default: '0.45' }, parallax: { type: 'string', default: String(PARALLAX.zoom) },
-    aspect: { type: 'string', default: '4:5' }, trim: { type: 'string' }, cursor: { type: 'string' }, debug: { type: 'boolean' }, probe: { type: 'boolean' },
+    aspect: { type: 'string', default: '16:9' }, pad: { type: 'string' }, trim: { type: 'string' }, cursor: { type: 'string' }, debug: { type: 'boolean' }, probe: { type: 'boolean' },
     log: { type: 'string' }, browser: { type: 'string' }, force: { type: 'boolean' }, help: { type: 'boolean' },
   } });
   if (v.help || !v.in || !v.out) { console.log(help); process.exit(v.help ? 0 : 1); }
@@ -146,6 +153,8 @@ async function main() {
   const output = ASPECTS[v.aspect]; if (!output) throw Error(`Aspect must be one of ${Object.keys(ASPECTS).join(', ')}`);
   if (!(v.look === 'none' || v.look in BACKDROPS || /^#[0-9a-fA-F]{6}$/.test(v.look))) throw Error(`Unknown look. Use none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}`);
   if (!(v.corner in CORNERS)) throw Error(`Unknown corner. Use ${Object.keys(CORNERS).join(', ')}`);
+  const pad = v.pad === undefined ? VIDEO_PAD[v.aspect] ?? LOOK.pad : Number(v.pad);
+  if (!(pad >= 0 && pad < 0.4)) throw Error('Pad is a fraction of the short side from 0 to 0.4.');
   const zoom = Math.min(MAX_ZOOM, Number(v.zoom)), idle = Number(v.idle);
   if (!(zoom >= 1) || !(idle > 0)) throw Error('Zoom must be 1 or more and idle above 0.');
   const parallax = v.parallax === 'off' ? null : { ...PARALLAX, zoom: Number(v.parallax) };
@@ -168,7 +177,7 @@ async function main() {
   const started = performance.now();
   try {
     browser = await chromium.launch({ headless: true, ...(v.browser || process.env.CHROME_PATH ? { executablePath: v.browser || process.env.CHROME_PATH } : { channel: 'chrome' }), args: ['--mute-audio'] });
-    const take = { output, width: dp.w, height: dp.h, backdrop: v.look, corner: v.corner, parallax, cursor: cursor && resolve(cursor), cursorShapes: true, probe: v.probe, fit: null };
+    const take = { output, width: dp.w, height: dp.h, backdrop: v.look, pad, corner: v.corner, parallax, cursor: cursor && resolve(cursor), cursorShapes: true, probe: v.probe, fit: null };
     const studio = await createStudio(browser, take);
     const L = studio.layout;
     const log = [], probes = [];

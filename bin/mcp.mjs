@@ -11,7 +11,8 @@ import { promisify } from 'node:util';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { BACKDROPS, DEFAULT_BACKDROP } from './studio.mjs';
+import { BACKDROPS } from './studio.mjs';
+import { VIDEO_LOOK } from './studio-video.mjs';
 import { MAX_ZOOM } from './camera.mjs';
 
 const run = promisify(execFile);
@@ -86,7 +87,7 @@ function tool(name, config, handler) {
 }
 
 const path = z.string().min(1);
-const ASPECTS = ['4:5', '16:10', '1:1', '16:9'];
+const ASPECTS = ['16:9', '16:10', '4:5', '1:1'];
 const LOOK = new RegExp(`^(none|#[0-9a-fA-F]{6}|${Object.keys(BACKDROPS).join('|')})$`);
 const size = z.object({ w: z.number(), h: z.number() });
 const point = z.object({ x: z.number(), y: z.number() });
@@ -161,10 +162,10 @@ tool('render', {
   inputSchema: {
     dir: path.describe('Capture directory from stop_recording (screen.mov, events.jsonl, meta.json).'),
     out: path.optional().describe('Output MP4 path. Defaults to render.mp4 in dir.'),
-    look: z.string().regex(LOOK).optional().describe(`Backdrop: none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}. Defaults to ${DEFAULT_BACKDROP}.`),
+    look: z.string().regex(LOOK).optional().describe(`Backdrop: none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}. Defaults to ${VIDEO_LOOK}.`),
     zoom: z.number().min(1).max(MAX_ZOOM).optional().describe(`Auto zoom on clicks, 1 to ${MAX_ZOOM}. 1 disables zoom. Defaults to 1.75.`),
     parallax: z.union([z.number().min(0).max(1), z.literal('off')]).optional().describe('Ratio the backdrop follows the camera, 0 to 1, or off to pin it. Defaults to 0.5.'),
-    aspect: z.enum(ASPECTS).optional().describe('Output frame: 4:5 (1080x1350, default), 16:10, 1:1 or 16:9.'),
+    aspect: z.enum(ASPECTS).optional().describe('Output frame: 16:9 (1920x1080, default), 16:10, 4:5 or 1:1. Wide frames keep 8% padding.'),
     trim: z.string().regex(/^\d*\.?\d*:\d*\.?\d*$/).optional().describe('Seconds of the recording to keep as start:end, e.g. 1.5:9 or 2: for start only.'),
     cursor: path.optional().describe('PNG arrow image in a 360 px box with the tip at 60,120, mirrored. Defaults to FRAMEPRESS_CURSOR if set, else the built-in arrow.'),
     force: z.boolean().optional().describe('Replace an existing output file.'),

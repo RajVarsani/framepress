@@ -9,7 +9,8 @@ export const DEFAULT_BACKDROP = 'cutting-mat';
 
 // Named backdrops. A take picks one with `backdrop <name>`; `backdrop #rrggbb` is a flat ink.
 // mode: 0 brushed steel, 1 flat ink with dot screen, 2 grain, 3 riso, 4 cutting mat,
-// 5 river photo, 6 giant 88, 7 pegboard. Colours are sRGB hex. shadow scales the drop shadow.
+// 5 river photo, 6 giant 88, 7 pegboard, 8 deep ink, 9 three stop gradient, 10 halftone,
+// 11 walnut, 12 sunburst. Colours are sRGB hex. shadow scales the drop shadow.
 export const BACKDROPS = {
   steel: { mode: 0 },
   cobalt: { mode: 1, bg: '#2f4fd6', shadow: .8 },
@@ -25,6 +26,17 @@ export const BACKDROPS = {
   'giant-88': { mode: 6, bg: '#c9d2b0', a: '#8f9c72', grain: .04, shadow: .7 },
   // 6. Tempered hardboard pegboard, the wall above a workbench.
   pegboard: { mode: 7, bg: '#b88a5c', grain: .03, shadow: .85 },
+  // Made for desktop recordings: each one sits apart from a pink to purple macOS wallpaper.
+  // 7. One deep green ink, lit from above left, with film grain.
+  'deep-green': { mode: 8, bg: '#0e5a42', grain: .055, shadow: 1 },
+  // 8. Acid yellow through grass to forest, a grainy three stop gradient.
+  'acid-forest': { mode: 9, bg: '#e6ef4a', a: '#4f9a35', b: '#0d3523', grain: .07, shadow: .9 },
+  // 9. A coarse halftone screen in black on yellow stock, dots swelling toward the edges.
+  halftone: { mode: 10, bg: '#f1d93a', a: '#161512', grain: .03, shadow: .75 },
+  // 10. Oiled walnut veneer under a soft key light.
+  walnut: { mode: 11, bg: '#3a2113', a: '#7a4a2a', b: '#1a0d07', grain: .03, shadow: 1 },
+  // 11. A two tone sunburst radiating from behind the window.
+  sunburst: { mode: 12, bg: '#e2452c', a: '#a5261a', grain: .04, shadow: .9 },
 };
 // Built-in cursors on a 360 box (the arrow box is 32 points): a plain arrow for recordings
 // without the chrome arrow, a pointing hand and an I-beam. hot is the hotspot in the 0..1 box.
@@ -79,7 +91,7 @@ function cornerFor(take, s0, H) {
 
 export function layoutFor(take) {
   const [W, H] = take.output, C = take.clip ?? { x: 0, y: 0, width: take.width, height: take.height }, aspect = C.width / C.height;
-  const pad = take.backdrop === 'none' ? 0 : LOOK.pad * Math.min(W, H);
+  const pad = take.backdrop === 'none' ? 0 : (take.pad ?? LOOK.pad) * Math.min(W, H);
   let w = W - 2 * pad, h = w / aspect;
   if (h > H - 2 * pad) { h = H - 2 * pad; w = h * aspect; }
   const win = { x: (W - w) / 2, y: (H - h) / 2, w, h };
@@ -229,6 +241,66 @@ vec3 pegBackdrop(vec2 q){
   // Drop shadow from each hole's top edge onto the board below it.
   return col * (1. - .12 * (1. - smoothstep(0., r * .7, length(cell - vec2(0., -r * .35)) - r)) * (1. - hole));
 }
+// 7. Deep ink with a broad key light from above left and a faint painted mottle.
+vec3 inkBackdrop(vec2 q){
+  vec2 u = (q - uRes * vec2(.28, -.15)) / uRes.y;
+  float key = exp(-dot(u, u) * .55);
+  float mott = (fbm(q / uRes.y * 2.2 + 4.) - .5) * .06;
+  return uBg * (.62 + .55 * key + mott) * vignette(q, .18);
+}
+// 8. Three stops along a diagonal bent by low noise; mixed in linear light so the mids stay rich.
+vec3 lin(vec3 c){ return pow(c, vec3(2.2)); }
+vec3 gradBackdrop(vec2 q){
+  vec2 u = q / uRes.y;
+  float k = (u.x / (uRes.x / uRes.y)) * .62 + u.y * .55 + (fbm(u * 1.1 + 5.) - .5) * .5 - .08;
+  k = clamp(k, 0., 1.);
+  vec3 c = k < .5 ? mix(lin(uBg), lin(uA), smoothstep(0., .5, k)) : mix(lin(uA), lin(uB), smoothstep(.5, 1., k));
+  return pow(c, vec3(1. / 2.2)) * (1. + (fbm(q / uRes.y * 7.) - .5) * .03);
+}
+// 9. Halftone: a 45 degree screen of separate dots that grow from nothing near the window to
+// about half coverage at the frame corners, with uneven ink at each dot edge and paper tooth.
+vec3 halftoneBackdrop(vec2 q){
+  float g = uRes.y / 30., px = 1. / uBgCam.z;
+  vec2 c = q - uRes * .5, r = vec2(c.x + c.y, c.y - c.x) * .70710678;
+  vec2 cell = mod(r, g) - g * .5, id = floor(r / g);
+  vec2 cc = (id + .5) * g; cc = vec2(cc.x - cc.y, cc.x + cc.y) * .70710678;
+  vec2 n = cc / uRes * vec2(2., 2.1);
+  float t = smoothstep(.75, 1.6, length(n));
+  float rad = g * .4 * sqrt(t);
+  float d = length(cell) - rad + (vn(q * .3) - .5) * 1.4;
+  float ink = (1. - smoothstep(-px, px, d)) * step(.03, t);
+  vec3 paper = uBg * (1. + (vn(q * .6) - .5) * .05 + (fbm(q / uRes.y * 4.) - .5) * .05);
+  return mix(paper, uA * (1. + (vn(q * .4) - .5) * .25), ink * .94);
+}
+// 10. Walnut: long, nearly straight growth lines with slow cathedral bends, fine pores
+// along the grain, a soft key light from above left and a broad oiled sheen.
+vec3 walnutBackdrop(vec2 q){
+  vec2 u = q / uRes.y;
+  float bend = (fbm(vec2(u.x * .35, u.y * 1.2) + 3.) - .5) * .9 + .25 * sin(u.x * 1.7 + u.y * 2.);
+  float y = u.y + bend * .35;
+  float fine = vn(vec2(u.x * 2., y * 260.));
+  float med = vn(vec2(u.x * .8, y * 55. + 4.));
+  float broad = fbm(vec2(u.x * .6, y * 9.));
+  vec3 c = mix(uB, uBg, .25 + .9 * broad);
+  c = mix(c, uA, smoothstep(.55, .95, med) * .35);
+  c *= .86 + .22 * fine;
+  vec2 pc = vec2(q.x / 7., (y * uRes.y) / 1.6); vec2 pi = floor(pc), pf = fract(pc) - .5;
+  c *= 1. - .3 * step(.9, h21(pi)) * (1. - smoothstep(.2, .45, abs(pf.y)));
+  vec2 k = (q - uRes * vec2(.3, -.15)) / uRes.y;
+  float key = exp(-dot(k, k) * .5);
+  float sheen = exp(-pow((u.x - .35 - .4 * u.y) / .5, 2.)) * .07;
+  return c * (.6 + .65 * key) * vignette(q, .25) + sheen * vec3(1., .85, .7);
+}
+// 11. Sunburst: rays from the frame centre, antialiased in screen space, a soft centre glow-free falloff.
+vec3 burstBackdrop(vec2 q){
+  vec2 c = q - uRes * .5;
+  float a = atan(c.y, c.x) / 6.2831853 * 36.;
+  float f = abs(fract(a) - .5) * 2.;
+  float e = fwidth(a) * 2.;
+  float ray = smoothstep(.5 - e, .5 + e, f);
+  vec3 col = mix(uBg, uA, ray);
+  return col * vignette(q, .3) * (1. + (fbm(q / uRes.y * 5.) - .5) * .05);
+}
 vec3 backdropFor(vec2 q){
   if (uMode < .5) return pow(backdrop(q), vec3(1. / 2.2));
   if (uMode < 1.5) return flatBackdrop(q);
@@ -237,7 +309,12 @@ vec3 backdropFor(vec2 q){
   if (uMode < 4.5) return matBackdrop(q);
   if (uMode < 5.5) return imageBackdrop(q);
   if (uMode < 6.5) return eightBackdrop(q);
-  return pegBackdrop(q);
+  if (uMode < 7.5) return pegBackdrop(q);
+  if (uMode < 8.5) return inkBackdrop(q);
+  if (uMode < 9.5) return gradBackdrop(q);
+  if (uMode < 10.5) return halftoneBackdrop(q);
+  if (uMode < 11.5) return walnutBackdrop(q);
+  return burstBackdrop(q);
 }
 void main(){
   vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
