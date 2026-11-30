@@ -9,14 +9,14 @@
 import { readFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { BACKDROPS, CORNERS } from './studio.mjs';
+import { BACKDROPS, CORNERS, DEFAULT_BACKDROP, PARALLAX } from './studio.mjs';
 
 const seconds = s => { const m = /^([\d.]+)(ms|s)$/.exec(s); if (!m) throw Error(`Expected a duration like 0.6s, got "${s}"`); return m[2] === 'ms' ? m[1] / 1000 : Number(m[1]); };
 
 export async function parseTake(file) {
   const text = await readFile(file, 'utf8');
   const base = dirname(resolve(file));
-  const take = { url: undefined, width: 1280, height: 720, scale: 1, fps: 60, cursor: undefined, output: undefined, backdrop: 'steel', fit: null, style: null, seed: 1, steps: [] };
+  const take = { url: undefined, width: 1280, height: 720, scale: 1, fps: 60, cursor: undefined, output: undefined, backdrop: DEFAULT_BACKDROP, fit: null, style: null, seed: 1, steps: [] };
   text.split('\n').forEach((raw, index) => {
     const line = raw.trim(), n = index + 1;
     if (!line || line.startsWith('# ') || line === '#') return;
@@ -32,6 +32,9 @@ export async function parseTake(file) {
     else if (line.startsWith('backdrop ')) fail(`Unknown backdrop. Use none, #rrggbb or one of: ${Object.keys(BACKDROPS).join(', ')}.`);
     // The window shows only this element plus padding, so the app fills the window.
     else if ((m = /^style "(.*)"$/.exec(line))) take.style = (take.style ?? '') + m[1];
+    else if (line === 'parallax off') take.parallax = null;
+    else if ((m = /^parallax (?:zoom )?([\d.]+)(?: pan ([\d.]+))?$/.exec(line))) take.parallax = { ...PARALLAX, zoom: +m[1], pan: m[2] === undefined ? PARALLAX.pan : +m[2] };
+    else if (line.startsWith('parallax')) fail('Use parallax off, or parallax <zoom ratio> [pan <factor>], e.g. parallax 0.1.');
     else if ((m = /^corner (\S+)$/.exec(line))) { if (!(m[1] in CORNERS)) fail(`Unknown corner. Use one of: ${Object.keys(CORNERS).join(', ')}.`); take.corner = m[1]; }
     else if ((m = /^fit (.+?)(?: pad (\d+))?$/.exec(line))) take.fit = { selector: m[1], pad: m[2] ? +m[2] : 12 };
     else if ((m = /^caption "(.*)"(?: for (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'caption', text: m[1], over: m[2] ? seconds(m[2]) : 1.6 });
@@ -45,7 +48,7 @@ export async function parseTake(file) {
     else if (line === 'release') take.steps.push({ n, line, kind: 'release' });
     else if ((m = /^pause (\S+)$/.exec(line))) take.steps.push({ n, line, kind: 'pause', over: seconds(m[1]) });
     else if ((m = /^wait until (?:js (.+?)|(.+?) reads "(.*)")(?: timeout (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'wait', js: m[1], selector: m[2], reads: m[3], timeout: m[4] ? seconds(m[4]) : 15 });
-    else fail('Unknown step. Steps: open, viewport, fit, output, backdrop, corner, fps, seed, cursor, style, caption, camera on A [+ B] [pad] [over] [after], camera auto [zoom Z] [idle S], type ... on, click, hold [at] [for], release, wait until, pause.');
+    else fail('Unknown step. Steps: open, viewport, fit, output, backdrop, parallax, corner, fps, seed, cursor, style, caption, camera on A [+ B] [pad] [over] [after], camera auto [zoom Z] [idle S], type ... on, click, hold [at] [for], release, wait until, pause.');
   });
   if (!take.url) throw Error('A take needs an "open <url or path>" line.');
   take.output ??= [take.width, take.height];

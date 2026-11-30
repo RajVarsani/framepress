@@ -4,6 +4,9 @@
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
+// Default backdrop when a take names none: Raj picked the cutting mat (Nov 30).
+export const DEFAULT_BACKDROP = 'cutting-mat';
+
 // Named backdrops. A take picks one with `backdrop <name>`; `backdrop #rrggbb` is a flat ink.
 // mode: 0 brushed steel, 1 flat ink with dot screen, 2 grain, 3 riso, 4 cutting mat,
 // 5 river photo, 6 giant 88, 7 pegboard. Colours are sRGB hex. shadow scales the drop shadow.
@@ -45,6 +48,14 @@ export const CORNERS = {
 // One soft shadow with sigma 0.035 to 0.048 and drop 0.017 to 0.036 of frame height.
 // Shadow layers are [dx, dy, sigma, alpha]; the first is a tight contact shadow.
 // corner names the CORNERS entry; a take can override it with `corner <name>`.
+// Backdrop parallax. The backdrop is its own layer behind the window with its own camera:
+// scale z^zoom about the same anchor as the window camera, so it zooms and pans less and the
+// window reads as floating above it. Measured on Screen Studio exports (ss-parallax.md):
+// hero-recording 0.08 to 0.11 (one ratio fits zoom and anchor shift, no lag, no tilt);
+// five other exports 0.00 (backdrop fixed). pan scales the anchor shift (1 = measured model).
+// over: how far an image backdrop is rendered past the frame so a shifted layer still covers it.
+export const PARALLAX = { zoom: 0.1, pan: 1, over: 1.1 };
+
 export const LOOK = { pad: 0.14, corner: 'measured', shadow: [[0, 0.003, 0.004, 0.22], [0, 0.024, 0.04, 0.55]] };
 
 function cornerFor(take, s0, H) {
@@ -74,7 +85,7 @@ in vec2 a; out vec2 v; void main(){ v = a; gl_Position = vec4(a * 2. - 1., 0, 1)
 
 const sceneFrag = `#version 300 es
 precision highp float;
-uniform vec2 uRes; uniform vec3 uCam; uniform vec4 uWin, uInset; uniform vec2 uRad; uniform float uSquircle, uPlain, uMode, uGrain, uDim; uniform vec3 uBg, uA, uB;
+uniform vec2 uRes; uniform vec3 uCam; uniform vec4 uWin, uInset; uniform vec2 uRad; uniform float uSquircle, uPlain, uMode, uGrain, uDim, uOver; uniform vec3 uBgCam; uniform vec3 uBg, uA, uB;
 uniform vec4 uSh0, uSh1; uniform sampler2D uPage, uImg; uniform vec2 uImgSize;
 out vec4 o;
 float h21(vec2 p){ p = fract(p * vec2(233.34, 851.73)); p += dot(p, p + 23.45); return fract(p.x * p.y); }
@@ -134,9 +145,9 @@ vec3 risoBackdrop(vec2 q){
 }
 // 3. Cutting mat: 1 cm grid, bold every 5 cm, 45 degree guides, numbered-ruler ticks along the
 // top and left edges, knife scores and a slightly mottled rubber surface.
-float gridLine(float x, float g, float wpx){ float d = abs(mod(x + g * .5, g) - g * .5); return 1. - smoothstep(wpx * .5, wpx * .5 + 1. / uCam.z, d); }
+float gridLine(float x, float g, float wpx){ float d = abs(mod(x + g * .5, g) - g * .5); return 1. - smoothstep(wpx * .5, wpx * .5 + 1. / uBgCam.z, d); }
 vec3 matBackdrop(vec2 q){
-  float g = uRes.y / 34., px = 1. / uCam.z;
+  float g = uRes.y / 34., px = 1. / uBgCam.z;
   vec2 o = q - vec2(g * .5);
   float fine = max(gridLine(o.x, g, 1.1 * px), gridLine(o.y, g, 1.1 * px));
   float bold = max(gridLine(o.x, g * 5., 2.2 * px), gridLine(o.y, g * 5., 2.2 * px));
@@ -160,7 +171,7 @@ vec3 matBackdrop(vec2 q){
 }
 // 4. A photo cover-fitted to the frame, darkened toward the edges.
 vec3 imageBackdrop(vec2 q){
-  vec2 u = q / uRes, s = (uRes / uRes.y) / (uImgSize / uImgSize.y);
+  vec2 u = (q / uRes - .5) / uOver + .5, s = (uRes / uRes.y) / (uImgSize / uImgSize.y);
   vec3 c = texture(uImg, (u - .5) * (s.x > s.y ? vec2(1., s.y / s.x) : vec2(s.x / s.y, 1.)) + .5).rgb;
   return c * uDim * vignette(q, .35);
 }
@@ -185,7 +196,7 @@ float eight(vec2 p, vec2 o, vec2 sz, float t){
   return d;
 }
 vec3 eightBackdrop(vec2 q){
-  float t = uRes.y * .062, px = 1. / uCam.z;
+  float t = uRes.y * .062, px = 1. / uBgCam.z;
   vec2 sz = vec2(uRes.x * .46, uRes.y * .975), o = vec2(uRes.x * .035, uRes.y * .012);
   float d = min(eight(q, o, sz, t), eight(q, o + vec2(uRes.x * .5, 0.), sz, t));
   float ds = min(eight(q - vec2(5., 7.), o, sz, t), eight(q - vec2(5., 7.), o + vec2(uRes.x * .5, 0.), sz, t));
@@ -197,7 +208,7 @@ vec3 eightBackdrop(vec2 q){
 }
 // 6. Pegboard: tempered hardboard, 1 inch hole grid, holes with a lit lower lip.
 vec3 pegBackdrop(vec2 q){
-  float s = uRes.y / 24., r = s * .15, px = 1. / uCam.z;
+  float s = uRes.y / 24., r = s * .15, px = 1. / uBgCam.z;
   vec2 cell = mod(q - s * .5, s) - s * .5;
   float fib = fbm(vec2(q.x / uRes.y * 40., q.y / uRes.y * 3.)) * .6 + fbm(q / uRes.y * 14.) * .4;
   vec3 board = uBg * (.92 + .16 * fib) * vignette(q, .3);
@@ -228,7 +239,7 @@ void main(){
   float px = 1. / uCam.z;
   // The visible shape is the window inset by uInset (left, top, right, bottom); the page still maps to uWin.
   vec2 c = uWin.xy + uWin.zw * .5 + (uInset.xy - uInset.zw) * .5, hb = uWin.zw * .5 - (uInset.xy + uInset.zw) * .5;
-  vec3 col = uPlain > .5 ? vec3(1) : backdropFor(q);
+  vec3 col = uPlain > .5 ? vec3(1) : backdropFor((p - uRes * .5) / uBgCam.z + uBgCam.xy);
   // Film grain sits on the glass, not the scene: screen space, so it never scales with zoom.
   col *= 1. + (h21(gl_FragCoord.xy * .913 + 17.) + h21(gl_FragCoord.yx * 1.37 + 3.) - 1.) * uGrain;
   if (uPlain < .5) {
@@ -316,7 +327,7 @@ window.draw=f=>{
   for(const s of f.subs){
     gl.bindFramebuffer(gl.FRAMEBUFFER,sub.f);gl.disable(gl.BLEND);
     let u=P.scene.u;gl.useProgram(P.scene.p);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,pageTex);gl.uniform1i(u.uPage,0);
-    gl.uniform2f(u.uRes,W,H);gl.uniform3f(u.uCam,s.cam.x,s.cam.y,s.cam.z);gl.uniform4f(u.uWin,f.win.x,f.win.y,f.win.w,f.win.h);
+    gl.uniform2f(u.uRes,W,H);gl.uniform3f(u.uCam,s.cam.x,s.cam.y,s.cam.z);gl.uniform3f(u.uBgCam,s.bg.x,s.bg.y,s.bg.z);gl.uniform1f(u.uOver,f.over);gl.uniform4f(u.uWin,f.win.x,f.win.y,f.win.w,f.win.h);
     gl.uniform2fv(u.uRad,f.corner.radius);gl.uniform4fv(u.uInset,f.corner.inset);gl.uniform1f(u.uSquircle,f.corner.squircle);gl.uniform1f(u.uPlain,PLAIN);gl.uniform1f(u.uMode,BD.mode);gl.uniform3fv(u.uBg,BD.bg);gl.uniform3fv(u.uA,BD.a);gl.uniform3fv(u.uB,BD.b);gl.uniform1f(u.uGrain,BD.grain);gl.uniform1f(u.uDim,BD.dim);
     gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,imgTex);gl.uniform1i(u.uImg,1);gl.uniform2fv(u.uImgSize,imgSize);gl.activeTexture(gl.TEXTURE0);gl.uniform4fv(u.uSh0,f.shadow[0]);gl.uniform4fv(u.uSh1,f.shadow[1]);
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
@@ -337,17 +348,31 @@ window.draw=f=>{
 </script>`;
 }
 
+// Backdrop camera for a window camera {x, y, z}. Same anchor (the point the zoom holds still),
+// scale z^r. cb = R + (c - R) k with k = z (1 - z^-r) / (z - 1), which tends to r at z = 1.
+// A pure pan at zoom z moves the backdrop (z^r - 1) / (z - 1) as far as the window on screen.
+export function backdropCam(cam, W, H, P) {
+  if (!P) return cam;
+  const zb = Math.pow(cam.z, P.zoom), d = cam.z - 1;
+  const k = (Math.abs(d) < 1e-6 ? P.zoom : cam.z * (1 - 1 / zb) / d) * P.pan;
+  // Keep the layer covering the frame: an image is drawn over x over; procedural ones are unbounded.
+  const lim = (R) => Math.max(0, R * (P.over - 1 / zb));
+  const off = (c, R) => Math.max(-lim(R), Math.min(lim(R), (c - R) * k));
+  return { x: W / 2 + off(cam.x, W / 2), y: H / 2 + off(cam.y, H / 2), z: zb };
+}
+
 export async function createStudio(browser, take) {
   const L = layoutFor(take);
   const cursorUrl = take.cursor ? `data:image/png;base64,${(await readFile(take.cursor)).toString('base64')}` : null;
   const page = await browser.newPage({ viewport: { width: L.W, height: L.H }, deviceScaleFactor: 1 });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
-  const preset = /^#/.test(take.backdrop) ? { mode: 1, bg: take.backdrop, shadow: .8 } : BACKDROPS[take.backdrop] ?? BACKDROPS.steel;
+  const preset = /^#/.test(take.backdrop) ? { mode: 1, bg: take.backdrop, shadow: .8 } : BACKDROPS[take.backdrop] ?? BACKDROPS[DEFAULT_BACKDROP];
   const image = preset.image && `data:image/jpeg;base64,${(await readFile(fileURLToPath(new URL(`../assets/backdrops/${preset.image}`, import.meta.url)))).toString('base64')}`;
   const bd = { mode: preset.mode, image, grain: preset.grain ?? 0, dim: preset.dim ?? 1, ...Object.fromEntries(['bg', 'a', 'b'].map(k => [k, hexRgb(preset[k] ?? '#000000')])) };
   await page.setContent(compositorPage(L.W, L.H, cursorUrl, take.backdrop === 'none' ? 1 : 0, bd));
   await page.evaluate(() => window.ready);
   if (errors.length) throw Error(`Compositor: ${errors.join('\n')}`);
+  const P = take.parallax === undefined ? PARALLAX : take.parallax, over = P ? P.over : 1;
   const shadow = LOOK.shadow.map(([x, y, b, a]) => [x * L.H, y * L.H, b * L.H, a * (preset.shadow ?? 1)]);
   return {
     layout: L,
@@ -355,7 +380,7 @@ export async function createStudio(browser, take) {
     toComposite: (x, y) => ({ x: L.win.x + (x - L.clip.x) * L.s0, y: L.win.y + (y - L.clip.y) * L.s0 }),
     async render(pageJpeg, frame) {
       await page.evaluate(b64 => window.setPage(b64), pageJpeg);
-      await page.evaluate(f => window.draw(f), { ...frame, win: L.win, corner: L.corner, shadow });
+      await page.evaluate(f => window.draw(f), { ...frame, subs: frame.subs.map(s => ({ ...s, bg: backdropCam(s.cam, L.W, L.H, P) })), win: L.win, corner: L.corner, shadow, over });
       if (errors.length) throw Error(`Compositor: ${errors.join('\n')}`);
       // Playwright's capture covers the whole output; a raw CDP clip came back cropped.
       return (await page.screenshot({ type: 'jpeg', quality: 97 })).toString('base64');
