@@ -49,7 +49,7 @@ export const CORNERS = {
 // Shadow layers are [dx, dy, sigma, alpha]; the first is a tight contact shadow.
 // corner names the CORNERS entry; a take can override it with `corner <name>`.
 // Backdrop zoom and screen-space pan follow the window at the measured fraction.
-export const PARALLAX = { zoom: 0.01, pan: 1, over: 1.1 };
+export const PARALLAX = { zoom: 0.5, pan: 1, over: 1.1 };
 
 export const LOOK = { pad: 0.14, corner: 'measured', shadow: [[0, 0.003, 0.004, 0.22], [0, 0.024, 0.04, 0.55]] };
 
