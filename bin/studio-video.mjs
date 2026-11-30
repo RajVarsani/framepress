@@ -8,6 +8,7 @@ import { chromium } from 'playwright-core';
 import ffmpeg from 'ffmpeg-static';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { realpathSync } from 'node:fs';
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,7 +16,7 @@ import { BACKDROPS, CORNERS, DEFAULT_BACKDROP, PARALLAX, createStudio } from './
 import { MAX_ZOOM, createRig } from './camera.mjs';
 
 const ASPECTS = { '4:5': [1080, 1350], '16:10': [1920, 1200], '1:1': [1080, 1080], '16:9': [1920, 1080] };
-const help = `studio-video --in <capture dir> --out <file.mp4> [options]
+const help = `framepress-video --in <capture dir> --out <file.mp4> [options]
   --look cutting-mat     Backdrop: none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}
   --corner measured      Window corner: ${Object.keys(CORNERS).join(', ')}
   --zoom 1.75            Auto zoom on clicks (up to ${MAX_ZOOM})
@@ -224,4 +225,5 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main().catch(e => { console.error(`\n  ${e.message}`); process.exitCode = 1; });
+// realpath: npm links bins, so argv[1] is the symlink, not this file.
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main().catch(e => { console.error(`\n  ${e.message}`); process.exitCode = 1; });

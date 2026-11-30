@@ -11,6 +11,8 @@ import { promisify } from 'node:util';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
+import { BACKDROPS, DEFAULT_BACKDROP } from './studio.mjs';
+import { MAX_ZOOM } from './camera.mjs';
 
 const run = promisify(execFile);
 const local = (path) => fileURLToPath(new URL(path, import.meta.url));
@@ -84,6 +86,8 @@ function tool(name, config, handler) {
 }
 
 const path = z.string().min(1);
+const ASPECTS = ['4:5', '16:10', '1:1', '16:9'];
+const LOOK = new RegExp(`^(none|#[0-9a-fA-F]{6}|${Object.keys(BACKDROPS).join('|')})$`);
 const size = z.object({ w: z.number(), h: z.number() });
 const point = z.object({ x: z.number(), y: z.number() });
 
@@ -153,26 +157,30 @@ tool('stop_recording', {
 });
 
 tool('render', {
-  description: 'Render a native recording directory to a styled MP4 using the Framepress compositor.',
+  description: 'Render a native recording directory to a styled MP4 with the Framepress compositor: backdrop, auto zoom on clicks, drawn cursor, motion blur. Needs Google Chrome.',
   inputSchema: {
-    dir: path,
-    look: z.string().min(1).optional().describe('Compositor look preset name.'),
-    zoom: z.number().positive().optional().describe('Automatic zoom magnification.'),
-    parallax: z.union([z.number().nonnegative(), z.literal('off')]).optional().describe('Backdrop parallax strength, or off.'),
+    dir: path.describe('Capture directory from stop_recording (screen.mov, events.jsonl, meta.json).'),
     out: path.optional().describe('Output MP4 path. Defaults to render.mp4 in dir.'),
+    look: z.string().regex(LOOK).optional().describe(`Backdrop: none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}. Defaults to ${DEFAULT_BACKDROP}.`),
+    zoom: z.number().min(1).max(MAX_ZOOM).optional().describe(`Auto zoom on clicks, 1 to ${MAX_ZOOM}. 1 disables zoom. Defaults to 1.75.`),
+    parallax: z.union([z.number().min(0).max(1), z.literal('off')]).optional().describe('Ratio the backdrop follows the camera, 0 to 1, or off to pin it. Defaults to 0.5.'),
+    aspect: z.enum(ASPECTS).optional().describe('Output frame: 4:5 (1080x1350, default), 16:10, 1:1 or 16:9.'),
+    trim: z.string().regex(/^\d*\.?\d*:\d*\.?\d*$/).optional().describe('Seconds of the recording to keep as start:end, e.g. 1.5:9 or 2: for start only.'),
+    cursor: path.optional().describe('PNG arrow image in a 360 px box with the tip at 60,120, mirrored. Defaults to FRAMEPRESS_CURSOR if set, else the built-in arrow.'),
+    force: z.boolean().optional().describe('Replace an existing output file.'),
   },
   outputSchema: { video_path: path },
-}, async ({ dir, look, zoom, parallax, out }) => {
-  const compositor = local('./studio-video.mjs');
-  if (!await access(compositor).then(() => true, () => false)) {
-    throw Error('Framepress compositor not available. This package needs bin/studio-video.mjs to render native recordings.');
-  }
+}, async ({ dir, out, look, zoom, parallax, aspect, trim, cursor, force }) => {
   const video_path = resolve(out ?? join(dir, 'render.mp4'));
-  const args = [compositor, '--in', resolve(dir), '--out', video_path];
+  const args = [local('./studio-video.mjs'), '--in', resolve(dir), '--out', video_path];
   if (look !== undefined) args.push('--look', look);
   if (zoom !== undefined) args.push('--zoom', String(zoom));
   if (parallax !== undefined) args.push('--parallax', String(parallax));
-  await run(process.execPath, args);
+  if (aspect !== undefined) args.push('--aspect', aspect);
+  if (trim !== undefined) args.push('--trim', trim);
+  if (cursor !== undefined) args.push('--cursor', resolve(cursor));
+  if (force) args.push('--force');
+  await run(process.execPath, args, { maxBuffer: 16 << 20 });
   return { video_path };
 });
 
@@ -188,7 +196,7 @@ tool('record_web_take', {
   const video_path = resolve(out ?? 'take.mp4');
   const args = [local('./record.mjs'), '--take', resolve(take), '--out', video_path];
   if (log !== undefined) args.push('--log', resolve(log));
-  await run(process.execPath, args);
+  await run(process.execPath, args, { maxBuffer: 16 << 20 });
   return { video_path };
 });
 
