@@ -49,12 +49,13 @@ export const CORNERS = {
 // Shadow layers are [dx, dy, sigma, alpha]; the first is a tight contact shadow.
 // corner names the CORNERS entry; a take can override it with `corner <name>`.
 // Backdrop parallax. The backdrop is its own layer behind the window with its own camera:
-// scale z^zoom about the same anchor as the window camera, so it zooms and pans less and the
-// window reads as floating above it. Measured on Screen Studio exports (ss-parallax.md):
-// hero-recording 0.08 to 0.11 (one ratio fits zoom and anchor shift, no lag, no tilt);
-// five other exports 0.00 (backdrop fixed). pan scales the anchor shift (1 = measured model).
+// scale z^zoom about the same anchor as the window camera. zoom 1 is a backdrop glued to the
+// window; just under 1 the backdrop still zooms and pans with the camera while the window drifts
+// a little against it, so it reads as floating above it. Raj (Nov 30) wants the backdrop to move
+// with the camera; 0.1 (Screen Studio's hero-recording, ss-parallax.md) left it nearly still.
+// pan scales the anchor shift (1 = same model for pans).
 // over: how far an image backdrop is rendered past the frame so a shifted layer still covers it.
-export const PARALLAX = { zoom: 0.1, pan: 1, over: 1.1 };
+export const PARALLAX = { zoom: 0.85, pan: 1, over: 1.1 };
 
 export const LOOK = { pad: 0.14, corner: 'measured', shadow: [[0, 0.003, 0.004, 0.22], [0, 0.024, 0.04, 0.55]] };
 
@@ -351,12 +352,12 @@ window.draw=f=>{
 // Backdrop camera for a window camera {x, y, z}. Same anchor (the point the zoom holds still),
 // scale z^r. cb = R + (c - R) k with k = z (1 - z^-r) / (z - 1), which tends to r at z = 1.
 // A pure pan at zoom z moves the backdrop (z^r - 1) / (z - 1) as far as the window on screen.
-export function backdropCam(cam, W, H, P) {
+export function backdropCam(cam, W, H, P, image = false) {
   if (!P) return cam;
   const zb = Math.pow(cam.z, P.zoom), d = cam.z - 1;
   const k = (Math.abs(d) < 1e-6 ? P.zoom : cam.z * (1 - 1 / zb) / d) * P.pan;
   // Keep the layer covering the frame: an image is drawn over x over; procedural ones are unbounded.
-  const lim = (R) => Math.max(0, R * (P.over - 1 / zb));
+  const lim = (R) => image ? Math.max(0, R * (P.over - 1 / zb)) : Infinity;
   const off = (c, R) => Math.max(-lim(R), Math.min(lim(R), (c - R) * k));
   return { x: W / 2 + off(cam.x, W / 2), y: H / 2 + off(cam.y, H / 2), z: zb };
 }
@@ -380,7 +381,7 @@ export async function createStudio(browser, take) {
     toComposite: (x, y) => ({ x: L.win.x + (x - L.clip.x) * L.s0, y: L.win.y + (y - L.clip.y) * L.s0 }),
     async render(pageJpeg, frame) {
       await page.evaluate(b64 => window.setPage(b64), pageJpeg);
-      await page.evaluate(f => window.draw(f), { ...frame, subs: frame.subs.map(s => ({ ...s, bg: backdropCam(s.cam, L.W, L.H, P) })), win: L.win, corner: L.corner, shadow, over });
+      await page.evaluate(f => window.draw(f), { ...frame, subs: frame.subs.map(s => ({ ...s, bg: backdropCam(s.cam, L.W, L.H, P, !!image) })), win: L.win, corner: L.corner, shadow, over });
       if (errors.length) throw Error(`Compositor: ${errors.join('\n')}`);
       // Playwright's capture covers the whole output; a raw CDP clip came back cropped.
       return (await page.screenshot({ type: 'jpeg', quality: 97 })).toString('base64');

@@ -34,7 +34,7 @@ export async function parseTake(file) {
     else if ((m = /^style "(.*)"$/.exec(line))) take.style = (take.style ?? '') + m[1];
     else if (line === 'parallax off') take.parallax = null;
     else if ((m = /^parallax (?:zoom )?([\d.]+)(?: pan ([\d.]+))?$/.exec(line))) take.parallax = { ...PARALLAX, zoom: +m[1], pan: m[2] === undefined ? PARALLAX.pan : +m[2] };
-    else if (line.startsWith('parallax')) fail('Use parallax off, or parallax <zoom ratio> [pan <factor>], e.g. parallax 0.1.');
+    else if (line.startsWith('parallax')) fail('Use parallax off, or parallax <zoom ratio> [pan <factor>], e.g. parallax 0.85.');
     else if ((m = /^corner (\S+)$/.exec(line))) { if (!(m[1] in CORNERS)) fail(`Unknown corner. Use one of: ${Object.keys(CORNERS).join(', ')}.`); take.corner = m[1]; }
     else if ((m = /^fit (.+?)(?: pad (\d+))?$/.exec(line))) take.fit = { selector: m[1], pad: m[2] ? +m[2] : 12 };
     else if ((m = /^caption "(.*)"(?: for (\S+))?$/.exec(line))) take.steps.push({ n, line, kind: 'caption', text: m[1], over: m[2] ? seconds(m[2]) : 1.6 });
