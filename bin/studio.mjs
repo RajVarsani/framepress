@@ -34,6 +34,7 @@ const IBEAM = 'M-26 -100 Q-6 -100 0 -86 Q6 -100 26 -100 M0 -86 L0 86 M-26 100 Q-
 export const CURSOR_SHAPES = {
   arrow: { url: svgUrl('<path transform="translate(60,40) scale(9)" d="M1 1 L1 23 L6.5 17.5 L10 25.5 L13.5 24 L10 16.5 L17.5 16.5 Z" fill="#000" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>'), hot: [69 / 360, 49 / 360], flip: false },
   pointer: { url: svgUrl(`<g transform="translate(60,30) scale(10)" stroke-linejoin="round"><g fill="#fff" stroke="#fff" stroke-width="2.6">${HAND}</g><g fill="#000" stroke="#000" stroke-width="1.4">${HAND}</g><g fill="#fff">${HAND}</g><path d="M13 10.5V14M16.4 11V14.5M19.8 12V15.5" stroke="#000" stroke-width=".7" stroke-linecap="round"/></g>`), hot: [170 / 360, 40 / 360], flip: false },
+  probe: { url: svgUrl('<circle cx="180" cy="180" r="40" fill="#ff0000"/>'), hot: [.5, .5], flip: false },
   ibeam: { url: svgUrl(`<g transform="translate(180,180)" fill="none" stroke-linecap="round"><path d="${IBEAM}" stroke="#fff" stroke-width="20"/><path d="${IBEAM}" stroke="#000" stroke-width="9"/></g>`), hot: [.5, .5], flip: false },
 };
 const hexRgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
@@ -299,7 +300,8 @@ box-shadow:0 1px 0 rgba(255,255,255,.10) inset,0 0 0 1px rgba(255,255,255,.06),0
 font:500 ${Math.round(W * 0.0225)}px/1.2 "SF Mono",ui-monospace,Menlo,monospace;letter-spacing:-.01em;color:#f2f3ee;-webkit-font-smoothing:antialiased}
 #cap b{font:600 ${Math.round(W * 0.0175)}px/1 -apple-system,"Helvetica Neue",sans-serif;letter-spacing:.06em;text-transform:uppercase;color:#f5c542}
 #cap i{font-style:normal;color:#9da29a}
-</style><canvas id="c" width="${W}" height="${H}"></canvas><div id="cap"></div>
+#dbg{position:absolute;left:0;top:0}
+</style><canvas id="c" width="${W}" height="${H}"></canvas><div id="cap"></div><svg id="dbg" width="${W}" height="${H}"></svg>
 <script>
 const W=${W},H=${H},PLAIN=${plain},BD=${JSON.stringify(bd)};
 const gl=c.getContext('webgl2',{antialias:false,preserveDrawingBuffer:true,premultipliedAlpha:false});
@@ -354,6 +356,8 @@ window.draw=f=>{
   const cap=document.getElementById('cap');
   if(f.caption){if(cap.dataset.html!==f.caption.html){cap.innerHTML=f.caption.html;cap.dataset.html=f.caption.html}
     cap.style.opacity=f.caption.alpha;cap.style.transform='translate(-50%,'+((1-f.caption.alpha)*10).toFixed(2)+'px)'}else cap.style.opacity=0;
+  // Debug marks: a crosshair and a 2 px ring on each point, for checking cursor alignment.
+  dbg.innerHTML=(f.marks||[]).map(m=>'<g stroke="#ff2a6d" fill="none" stroke-width="1"><path d="M'+(m.x-14)+' '+m.y+'h10M'+(m.x+4)+' '+m.y+'h10M'+m.x+' '+(m.y-14)+'v10M'+m.x+' '+(m.y+4)+'v10"/><circle cx="'+m.x+'" cy="'+m.y+'" r="2"/></g>').join('');
   gl.finish();
 };
 </script>`;
@@ -381,6 +385,8 @@ export async function createStudio(browser, take) {
   if (take.cursor) cursors.arrow = { url: `data:image/png;base64,${(await readFile(take.cursor)).toString('base64')}`, hot: [60 / 360, 120 / 360], flip: true };
   else if (take.cursorShapes) cursors.arrow = CURSOR_SHAPES.arrow;
   if (take.cursorShapes) Object.assign(cursors, { pointer: CURSOR_SHAPES.pointer, ibeam: CURSOR_SHAPES.ibeam });
+  // Alignment probe: every shape becomes a dot centred on its hotspot.
+  if (take.probe) { for (const k in cursors) delete cursors[k]; cursors.arrow = CURSOR_SHAPES.probe; }
   const page = await browser.newPage({ viewport: { width: L.W, height: L.H }, deviceScaleFactor: 1 });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   const preset = /^#/.test(take.backdrop) ? { mode: 1, bg: take.backdrop, shadow: .8 } : BACKDROPS[take.backdrop] ?? BACKDROPS[DEFAULT_BACKDROP];

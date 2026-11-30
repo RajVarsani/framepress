@@ -75,6 +75,16 @@ camera on .glass pad 14 over 0.7s
 
 Steps run in order. A wait is checked every frame after the clock advances; when it passes, the next step starts on that same frame. `--log` writes each step's frame, plus a MutationObserver's independent frame for each wait. In take mode, CSS transitions and Web Animations also follow the virtual clock. `--seconds` becomes a safety limit (default 120). Steps act on the main frame only; iframes are not entered.
 
+## Screen recordings
+
+`bin/studio-video.mjs` gives a capture folder (`screen.mov`, `meta.json`, `events.jsonl` from the native recorder) the same studio look as takes: clicks zoom and pan the camera, the cursor is drawn from the event path with its shape, every frame is 32 blurred subframes, the backdrop follows with parallax.
+
+```sh
+node bin/studio-video.mjs --in capture/ --out clip.mp4 [--look cutting-mat] [--zoom 1.75] [--parallax 0.5] [--aspect 4:5|16:10|1:1|16:9] [--trim 1.5:9]
+```
+
+`examples/synthetic-desktop/make.mjs <dir>` writes a synthetic capture for testing; `--probe --log` plus `check-alignment.mjs` measures the cursor against click points.
+
 ## Frame control
 
 Before loading the page, the recorder replaces main-window `requestAnimationFrame` and `performance.now()`. Every captured frame gets its output timestamp, independent of how long rendering takes. Frames stream into FFmpeg without creating a frame folder. The CLI reports measured rendering speed.
