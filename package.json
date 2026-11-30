@@ -1,11 +1,12 @@
 {
   "name": "framepress",
-  "version": "0.1.1",
-  "description": "Frame-by-frame WebGL to MP4. One command, no frame folders.",
+  "version": "0.2.0",
+  "description": "Frame-by-frame WebGL to MP4, and native macOS screen recordings rendered with a studio look over MCP.",
   "type": "module",
   "bin": {
     "framepress": "bin/record.mjs",
-    "framepress-mcp": "bin/mcp.mjs"
+    "framepress-mcp": "bin/mcp.mjs",
+    "framepress-video": "bin/studio-video.mjs"
   },
   "files": [
     "bin",
@@ -44,7 +45,10 @@
     "mp4",
     "threejs",
     "recorder",
-    "shader"
+    "shader",
+    "screen-recording",
+    "macos",
+    "mcp"
   ],
   "publishConfig": {
     "access": "public",

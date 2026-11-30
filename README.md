@@ -2,6 +2,8 @@
 
 Export a WebGL page to a silent H.264 MP4, advancing the animation one frame at a time. Comes with three original shader studies. Ember is the default.
 
+On macOS, Framepress also records your screen and renders it with a studio look, driven by an agent over MCP. See [Screen recordings on macOS](#screen-recordings-on-macos).
+
 ![Ember shader](media/ember.png)
 
 [Watch the six-second Ember render](media/ember.mp4)
@@ -47,6 +49,101 @@ npm run demo
 | `--ready` | Wait for a visible CSS selector, e.g. `--ready canvas`. |
 | `--browser` | Chromium executable path. Also accepts `CHROME_PATH`. |
 
+For the MCP server from a checkout, use `node /absolute/path/to/framepress/bin/mcp.mjs` in place of `framepress-mcp`. It prefers a local SwiftPM build of the recorder over the bundled binary. To rebuild the bundled binary on Apple silicon:
+
+```sh
+swift build -c release --package-path native
+cp native/.build/release/framepress-capture native/bin/framepress-capture
+```
+
+## Screen recordings on macOS
+
+Record your screen natively, then render it with the studio look: a backdrop, auto zoom and pan on clicks, a drawn cursor and motion blur. An agent drives it through the bundled MCP server.
+
+Requires macOS 14+, Apple silicon, Node 22+ and Google Chrome (the compositor renders in headless Chrome).
+
+### 1. Install
+
+```sh
+npm install -g framepress
+```
+
+### 2. Grant permissions
+
+In **System Settings → Privacy & Security**:
+
+- **Screen & System Audio Recording**: allow the app that runs your agent (Terminal, iTerm, Ghostty, the Codex app). macOS attributes the capture to that host app; if it asks about `framepress-capture` itself, allow that.
+- **Input Monitoring**: allow the same app. Without it, clicks, drags, scrolls and keys are not logged, so the camera has nothing to zoom on. The cursor path is still recorded.
+
+Quit and reopen the app after changing either setting. If `list_displays` returns an empty list, the display is asleep or Screen Recording is not granted.
+
+### 3. Add the MCP server
+
+Claude Code:
+
+```sh
+claude mcp add --transport stdio framepress -- framepress-mcp
+```
+
+Codex:
+
+```sh
+codex mcp add framepress -- framepress-mcp
+```
+
+Or in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.framepress]
+command = "framepress-mcp"
+```
+
+### 4. Ask
+
+> Record my screen for 20 seconds, then render it.
+
+The agent calls `start_recording`, waits, calls `stop_recording` and passes the capture folder to `render`. You get an MP4 path. Recordings go to a private temporary folder; `render` writes `render.mp4` there unless you name an output.
+
+| Tool | Purpose |
+| --- | --- |
+| `list_displays` | Active display IDs, sizes and origins. |
+| `start_recording` | Start capture. Optional `display`, `window` (title or bundle ID) or `fps` (default 60). Returns a recording ID and folder. |
+| `stop_recording` | Finish a recording from the same session. Returns the folder and duration. |
+| `render` | Render a capture folder to MP4. Optional `out`, `look`, `zoom`, `parallax`, `aspect`, `trim`, `cursor`, `force`. |
+| `record_web_take` | Run a web take file (see Takes). Optional `out` and `log`. |
+
+### Without an agent
+
+```sh
+framepress-video --in capture/ --out clip.mp4 --look cutting-mat --aspect 16:9 --trim 1.5:9
+```
+
+| Option | Default / behavior |
+| --- | --- |
+| `--look` | `cutting-mat`; also `none`, `#rrggbb`, `steel`, `cobalt`, `grain-terracotta`, `riso-blue-orange`, `river-dusk`, `giant-88`, `pegboard`. |
+| `--zoom` | `1.75`; auto zoom on clicks, up to 2. `1` keeps the full frame. |
+| `--parallax` | `0.5`; how far the backdrop follows the camera, 0 to 1, or `off`. |
+| `--aspect` | `4:5` (1080 × 1350); also `16:10`, `1:1`, `16:9`. |
+| `--trim` | `start:end` seconds of the recording, e.g. `1.5:9` or `2:`. |
+| `--cursor` | Built-in arrow. A PNG arrow in a 360 px box with the tip at 60,120 replaces it; `FRAMEPRESS_CURSOR` sets one for every render. |
+| `--force` | Replace an existing output. |
+
+`--debug` draws a crosshair on each click, `--probe` draws the cursor as a dot on its hotspot, and `--log run.json` writes the camera track. `examples/synthetic-desktop/make.mjs <dir>` writes a synthetic capture for testing, and `check-alignment.mjs` measures the cursor against the click points from a `--probe --log` run.
+
+### The recorder
+
+The capture binary is `native/bin/framepress-capture` (arm64, ad hoc signed). Run it directly:
+
+```sh
+framepress-capture() { "$(npm root -g)/framepress/native/bin/framepress-capture" "$@"; }
+framepress-capture displays
+framepress-capture record --out ./capture --duration 5
+```
+
+Use `--display <id>` for a secondary display or `--window <title or bundle id>` for one app window, and keep that window's size and display scale fixed during the take. Omit `--duration` to record until Ctrl+C or SIGTERM.
+
+A capture folder holds a cursor-free HEVC `screen.mov`, `events.jsonl` and `meta.json`. Event times start at the first video frame. Coordinates are points from the top left of the captured display or window. Unknown cursor shapes are recorded as null.
+
 ## Takes
 
 A take is a short script for recording a real page. Camera cues can wait for what the page shows, so a shot lands on the frame the state appears, however long the app takes to get there.
@@ -74,51 +171,6 @@ camera on .glass pad 14 over 0.7s
 | `pause 1s` | Hold. |
 
 Steps run in order. A wait is checked every frame after the clock advances; when it passes, the next step starts on that same frame. `--log` writes each step's frame, plus a MutationObserver's independent frame for each wait. In take mode, CSS transitions and Web Animations also follow the virtual clock. `--seconds` becomes a safety limit (default 120). Steps act on the main frame only; iframes are not entered.
-
-## Native macOS capture
-
-Native capture requires macOS 14+ and Apple silicon for the included binary. In a checkout, build it with SwiftPM:
-
-```sh
-swift build -c release --package-path native
-native/.build/release/framepress-capture displays
-native/.build/release/framepress-capture record --out ./capture --duration 5
-```
-
-Use `--display <id>` for a secondary display or `--window <title or bundle id>` for a visible app window. The default is the main display at 60 fps. Omit `--duration` to record until Ctrl+C or SIGTERM. For window capture, keep the window size and display scale fixed during the take.
-
-In **System Settings → Privacy & Security → Screen & System Audio Recording**, allow the `framepress-capture` binary or the terminal macOS identifies as its host, then relaunch it. For clicks, drags and scrolls, also allow it under **Input Monitoring**. Cursor position is sampled even when Input Monitoring is unavailable.
-
-The output directory contains a cursor-free HEVC `screen.mov`, `events.jsonl` and `meta.json`. Input timestamps start at the first video frame. Coordinates use points from the top-left of the captured display or window. Unknown cursor shapes are recorded as null.
-
-## MCP server
-
-After installing Framepress globally, add its local stdio server:
-
-```sh
-claude mcp add --transport stdio framepress -- framepress-mcp
-codex mcp add framepress -- framepress-mcp
-```
-
-While developing, replace `framepress-mcp` with `node /absolute/path/to/framepress/bin/mcp.mjs`. The server uses a local SwiftPM release build when present and otherwise uses the bundled arm64 binary. For release builds from source, refresh the bundled binary on Apple silicon with `swift build -c release --package-path native && cp native/.build/release/framepress-capture native/bin/framepress-capture`.
-
-| Tool | Purpose |
-| --- | --- |
-| `list_displays` | Return active display IDs and dimensions. |
-| `start_recording` | Start native capture, optionally with a display, window or frame rate. Returns a recording ID and a local temporary directory. |
-| `stop_recording` | Finalize the recording by ID in the same MCP session. Returns the directory and duration. |
-| `render` | Pass the capture directory and optional look, zoom and parallax to the native video compositor. Returns the MP4 path. |
-| `record_web_take` | Run an existing web take from its `take` file, with optional `out` and `log` paths. Returns the MP4 path. |
-
-## Screen recordings
-
-`bin/studio-video.mjs` gives a capture folder (`screen.mov`, `meta.json`, `events.jsonl` from the native recorder) the same studio look as takes: clicks zoom and pan the camera, the cursor is drawn from the event path with its shape, every frame is 32 blurred subframes, the backdrop follows with parallax.
-
-```sh
-node bin/studio-video.mjs --in capture/ --out clip.mp4 [--look cutting-mat] [--zoom 1.75] [--parallax 0.5] [--aspect 4:5|16:10|1:1|16:9] [--trim 1.5:9]
-```
-
-`examples/synthetic-desktop/make.mjs <dir>` writes a synthetic capture for testing; `--probe --log` plus `check-alignment.mjs` measures the cursor against click points.
 
 ## Frame control
 
