@@ -13,6 +13,8 @@ final class Input {
     private let window: CGWindowID?
     private let states: AsyncStream<CaptureState>.Continuation
     private var origin: CGPoint
+    private var frame: CGRect
+    private let frames: FileHandle?
     private var pending: [Event] = []
     private var flushed = -Double.infinity
     private var failure: Error?
@@ -25,7 +27,8 @@ final class Input {
         ("arrow", NSCursor.arrow), ("pointer", NSCursor.pointingHand), ("ibeam", NSCursor.iBeam),
     ].map { ($0.0, $0.1.hotSpot, $0.1.image.tiffRepresentation) }
 
-    init(file: URL, source: Source, epoch: CMTime, states: AsyncStream<CaptureState>.Continuation) throws {
+    // windowFile: window captures log the window frame to window.jsonl whenever it changes.
+    init(file: URL, windowFile: URL?, source: Source, epoch: CMTime, states: AsyncStream<CaptureState>.Continuation) throws {
         guard FileManager.default.createFile(atPath: file.path, contents: nil) else {
             throw CaptureError("Cannot create events.jsonl.")
         }
@@ -33,7 +36,23 @@ final class Input {
         self.epoch = epoch.seconds
         self.states = states
         origin = source.bounds.origin
-        window = source.window
+        frame = source.bounds
+        window = source.window?.windowID
+        if let windowFile, window != nil {
+            guard FileManager.default.createFile(atPath: windowFile.path, contents: nil) else {
+                throw CaptureError("Cannot create window.jsonl.")
+            }
+            frames = try FileHandle(forWritingTo: windowFile)
+            try logFrame(time: 0)
+        } else {
+            frames = nil
+        }
+    }
+
+    private func logFrame(time: Double) throws {
+        try frames?.write(contentsOf: jsonData([
+            "t": max(0, time), "x": frame.minX, "y": frame.minY, "w": frame.width, "h": frame.height,
+        ]))
     }
 
     func start() {
@@ -73,8 +92,9 @@ final class Input {
         guard failure == nil else { return }
         let position = NSEvent.mouseLocation
         let now = hostTime().seconds
+        // A window can move at any moment; follow it every sample so events stay window-relative.
+        if window != nil { refreshGeometry(now) }
         if now >= nextRefresh {
-            refreshGeometry()
             let system = NSCursor.currentSystem
             let image = system?.image.tiffRepresentation
             cursor = standardCursors.first { $0.1 == system?.hotSpot && image != nil && $0.2 == image }?.0
@@ -92,12 +112,22 @@ final class Input {
         }
     }
 
-    private func refreshGeometry() {
+    private func refreshGeometry(_ now: Double) {
         guard let window,
               let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, window) as? [[String: Any]])?.first,
               let bounds = info[kCGWindowBounds as String] as? [String: Any],
-              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return }
-        origin = frame.origin
+              let current = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { return }
+        origin = current.origin
+        let moved = abs(current.minX - frame.minX) + abs(current.minY - frame.minY)
+            + abs(current.width - frame.width) + abs(current.height - frame.height)
+        guard moved > 0.01 else { return }
+        frame = current
+        do {
+            try logFrame(time: now - epoch)
+        } catch {
+            failure = error
+            states.yield(.failed(error))
+        }
     }
 
     private func receive(_ type: CGEventType, _ event: CGEvent) {
@@ -167,5 +197,6 @@ final class Input {
         if let failure { throw failure }
         try flush(through: duration)
         try file.close()
+        try frames?.close()
     }
 }

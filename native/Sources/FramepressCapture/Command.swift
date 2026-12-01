@@ -100,7 +100,8 @@ private struct Options {
         let movie = options.out.appendingPathComponent("screen.mov")
         let events = options.out.appendingPathComponent("events.jsonl")
         let meta = options.out.appendingPathComponent("meta.json")
-        let paths = [movie, events, meta]
+        let frames = source.window == nil ? nil : options.out.appendingPathComponent("window.jsonl")
+        let paths = [movie, events, meta] + (frames.map { [$0] } ?? [])
         guard paths.allSatisfy({ !files.fileExists(atPath: $0.path) }) else {
             throw CaptureError("Recording output already exists. Choose a fresh directory.")
         }
@@ -119,6 +120,7 @@ private struct Options {
         }
         defer { for signal in signals { signal.cancel() } }
 
+        let corner = await measureCornerRadius(source)
         let video = try Video(url: movie, source: source, fps: options.fps, duration: options.duration, states: states)
         let config = SCStreamConfiguration()
         config.width = source.width
@@ -158,7 +160,7 @@ private struct Options {
                 startup.cancel()
                 startedAt = Date().addingTimeInterval(epoch.seconds - hostTime().seconds)
                 do {
-                    input = try Input(file: events, source: source, epoch: epoch, states: states)
+                    input = try Input(file: events, windowFile: frames, source: source, epoch: epoch, states: states)
                     input?.start()
                 } catch let inputError {
                     error = inputError
@@ -191,13 +193,26 @@ private struct Options {
         guard let startedAt else { throw CaptureError("Stopped before the first screen frame.") }
         let dateFormat = ISO8601DateFormatter()
         dateFormat.formatOptions.insert(.withFractionalSeconds)
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "version": 1, "fps": options.fps, "width_px": source.width, "height_px": source.height,
             "scale": source.scale, "display_points": ["w": source.bounds.width, "h": source.bounds.height],
             "origin_points": ["x": source.bounds.minX, "y": source.bounds.minY],
             "started_at": dateFormat.string(from: startedAt),
             "cursor_hidden": true, "duration_s": duration,
         ]
+        if let window = source.window {
+            // display_points and origin_points describe the window at the first frame.
+            payload["source"] = "window"
+            payload["window"] = [
+                "id": window.windowID, "title": window.title ?? "",
+                "bundle_id": window.owningApplication?.bundleIdentifier ?? "",
+                "app": window.owningApplication?.applicationName ?? "",
+            ]
+            payload["corner_radius_points"] = corner ?? defaultCornerRadius
+            payload["corner_radius_source"] = corner == nil ? "default" : "measured"
+        } else {
+            payload["source"] = "display"
+        }
         try jsonData(payload).write(to: meta, options: .atomic)
         completed = true
     }

@@ -31,21 +31,28 @@ func jsonData(_ object: Any) throws -> Data {
 struct Source {
     let filter: SCContentFilter
     let bounds: CGRect
-    let window: CGWindowID?
+    let window: SCWindow?
     var scale: Double { Double(filter.pointPixelScale) }
     var width: Int { Int((bounds.width * scale).rounded()) }
     var height: Int { Int((bounds.height * scale).rounded()) }
 
     init(content: SCShareableContent, display: UInt32?, window query: String?) throws {
         if let query {
-            let candidates = content.windows.filter { $0.isOnScreen && $0.windowLayer == 0 }
+            // Front to back, so a bundle ID picks that app's frontmost window.
+            let order = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+                .compactMap { $0[kCGWindowNumber as String] as? CGWindowID }
+            let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+            let candidates = content.windows
+                .filter { $0.isOnScreen && $0.windowLayer == 0 && $0.frame.width >= 40 && $0.frame.height >= 40 }
+                .sorted { (rank[$0.windowID] ?? .max) < (rank[$1.windowID] ?? .max) }
             let match = candidates.first { $0.title?.caseInsensitiveCompare(query) == .orderedSame }
                 ?? candidates.first { $0.owningApplication?.bundleIdentifier.caseInsensitiveCompare(query) == .orderedSame }
                 ?? candidates.first { $0.title?.localizedCaseInsensitiveContains(query) == true }
             guard let match else { throw CaptureError("No visible window matches \(query).") }
+            // Only this window: no desktop, no other windows, no menu bar.
             filter = SCContentFilter(desktopIndependentWindow: match)
             bounds = match.frame
-            window = match.windowID
+            window = match
         } else {
             let id = display ?? CGMainDisplayID()
             guard let match = content.displays.first(where: { $0.displayID == id }) else {
@@ -56,6 +63,38 @@ struct Source {
             window = nil
         }
     }
+}
+
+// macOS gives no API for a window's corner radius. Window captures keep the corners
+// transparent, so measure the clear run along the top-left diagonal of one BGRA frame:
+// a circular corner of radius r leaves r(1 - 1/sqrt 2) clear along the diagonal.
+let defaultCornerRadius = 10.0
+func measureCornerRadius(_ source: Source) async -> Double? {
+    guard source.window != nil else { return nil }
+    let config = SCStreamConfiguration()
+    config.width = source.width
+    config.height = source.height
+    config.showsCursor = false
+    config.ignoreShadowsSingleWindow = true
+    config.pixelFormat = kCVPixelFormatType_32BGRA
+    guard let image = try? await SCScreenshotManager.captureImage(contentFilter: source.filter, configuration: config),
+          let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
+          image.bitsPerPixel == 32 else { return nil }
+    let row = image.bytesPerRow
+    // Alpha is the last byte in BGRA and the first in ARGB.
+    let alphaOffset = image.alphaInfo == .premultipliedFirst || image.alphaInfo == .first ? (image.bitmapInfo.contains(.byteOrder32Little) ? 3 : 0) : 3
+    func alpha(_ x: Int, _ y: Int) -> Double { Double(bytes[y * row + x * 4 + alphaOffset]) / 255 }
+    guard alpha(0, 0) < 0.1 else { return nil }
+    let limit = min(image.width, image.height) / 3
+    var clear = 0.0
+    for i in 0..<limit {
+        let a = alpha(i, i)
+        if a > 0.98 { break }
+        clear += 1 - a
+    }
+    // clear is the inset d along each axis where the arc crosses the diagonal.
+    let r = clear / (1 - 1 / 2.0.squareRoot()) / source.scale
+    return r > 1 && r < 60 ? (r * 10).rounded() / 10 : nil
 }
 
 enum CaptureState {
