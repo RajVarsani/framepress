@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Synthetic screen recording in the native recorder's format, for testing studio-video
 // without a Mac capture: screen.mov (no cursor), meta.json and events.jsonl.
-// node examples/synthetic-desktop/make.mjs <out dir>
+// node examples/synthetic-desktop/make.mjs <out dir> [--window]
+// --window: a window capture of the Finder-like window only, as `framepress-capture --window`
+// writes it: no wallpaper, menu bar or dock, transparent corners (black once encoded), event
+// coordinates from the window's top left, meta.source "window" and a window.jsonl frame log.
 // Scenario: select a file, drag it onto a sidebar folder, click the search field and type,
 // scroll the file grid, rest on a toolbar button, then idle.
 import { chromium } from 'playwright-core';
@@ -12,7 +15,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
-const out = resolve(process.argv[2] ?? 'synthetic-capture');
+const WINDOW = process.argv.includes('--window');
+const out = resolve(process.argv.slice(2).find(a => !a.startsWith('--')) ?? (WINDOW ? 'synthetic-window-capture' : 'synthetic-capture'));
+const RADIUS = 10;
 const FPS = 60, SCALE = 2, W = 1440, H = 900, TYPED = 'report';
 let seed = 7;
 const rand = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
@@ -25,6 +30,9 @@ try {
   const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: SCALE });
   await page.goto(pathToFileURL(fileURLToPath(new URL('desktop.html', import.meta.url))).href);
   await page.evaluate(() => document.fonts.ready);
+  if (WINDOW) await page.addStyleTag({ content: `body{background:#000}#menubar,#dock,.deskicon{display:none}#win{box-shadow:none;border-radius:${RADIUS}px}` });
+  const win = await page.locator('#win').evaluate(e => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+  const off = WINDOW ? win : { x: 0, y: 0, w: W, h: H };
   const rect = sel => page.locator(sel).first().evaluate(e => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
   const [invoice, archive, search, share, content] = await Promise.all(['#f6 .doc', '#archive', '#search', '#share', '#content'].map(rect));
   const shape = (x, y, down) => {
@@ -78,12 +86,17 @@ try {
   const cdp = await page.context().newCDPSession(page);
   for (let i = 0; i < frames; i++) {
     await page.evaluate(s => window.renderAt(s), i / FPS);
-    const { data } = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 93 });
+    const { data } = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 93, ...(WINDOW && { clip: { x: win.x, y: win.y, width: win.w, height: win.h, scale: 1 } }) });
     if (!encoder.stdin.write(Buffer.from(data, 'base64'))) await once(encoder.stdin, 'drain');
     if (i % 60 === 0) process.stdout.write(`\r  frame ${i}/${frames}`);
   }
   encoder.stdin.end(); await once(encoder, 'close');
-  await writeFile(resolve(out, 'events.jsonl'), events.map(e => JSON.stringify(e)).join('\n') + '\n');
-  await writeFile(resolve(out, 'meta.json'), JSON.stringify({ version: 1, fps: FPS, width_px: W * SCALE, height_px: H * SCALE, scale: SCALE, display_points: { w: W, h: H }, origin_points: { x: 0, y: 0 }, started_at: new Date().toISOString(), cursor_hidden: true, duration_s: frames / FPS }, null, 2) + '\n');
+  // Page coordinates drive the UI; the capture's events are relative to its source.
+  const shifted = events.map(e => ({ ...e, x: +(e.x - off.x).toFixed(2), y: +(e.y - off.y).toFixed(2) }));
+  await writeFile(resolve(out, 'events.jsonl'), shifted.map(e => JSON.stringify(e)).join('\n') + '\n');
+  const meta = { version: 1, fps: FPS, width_px: off.w * SCALE, height_px: off.h * SCALE, scale: SCALE, display_points: { w: off.w, h: off.h }, origin_points: { x: off.x, y: off.y }, started_at: new Date().toISOString(), cursor_hidden: true, duration_s: frames / FPS,
+    ...(WINDOW ? { source: 'window', window: { id: 0, title: 'Projects', bundle_id: 'com.apple.finder', app: 'Finder' }, corner_radius_points: RADIUS, corner_radius_source: 'synthetic' } : { source: 'display' }) };
+  await writeFile(resolve(out, 'meta.json'), JSON.stringify(meta, null, 2) + '\n');
+  if (WINDOW) await writeFile(resolve(out, 'window.jsonl'), JSON.stringify({ t: 0, x: win.x, y: win.y, w: win.w, h: win.h }) + '\n');
   console.log(`\n  ${out}: ${frames} frames, ${events.length} events`);
 } finally { encoder?.kill(); await browser.close(); }

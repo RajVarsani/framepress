@@ -115,20 +115,21 @@ The agent calls `start_recording`, waits, calls `stop_recording` and passes the 
 ### Without an agent
 
 ```sh
-framepress-video --in capture/ --out clip.mp4 --look cutting-mat --aspect 16:9 --trim 1.5:9
+framepress-video --in capture/ --out clip.mp4 --look acid-forest --trim 1.5:9
 ```
 
 | Option | Default / behavior |
 | --- | --- |
-| `--look` | `cutting-mat`; also `none`, `#rrggbb`, `steel`, `cobalt`, `grain-terracotta`, `riso-blue-orange`, `river-dusk`, `giant-88`, `pegboard`. |
+| `--look` | `acid-forest`; also `none`, `#rrggbb`, `deep-green`, `halftone`, `walnut`, `sunburst` and the older looks (`steel`, `cobalt`, `cutting-mat`, ...). |
 | `--zoom` | `1.75`; auto zoom on clicks, up to 2. `1` keeps the full frame. |
 | `--parallax` | `0.5`; how far the backdrop follows the camera, 0 to 1, or `off`. |
-| `--aspect` | `4:5` (1080 × 1350); also `16:10`, `1:1`, `16:9`. |
+| `--aspect` | `16:9` (1920 × 1080); also `16:10`, `4:5`, `1:1`. |
+| `--pad` | Fraction of the short side kept around the recording: `0.08` for wide frames, `0.09` for window captures. |
 | `--trim` | `start:end` seconds of the recording, e.g. `1.5:9` or `2:`. |
 | `--cursor` | Built-in arrow. A PNG arrow in a 360 px box with the tip at 60,120 replaces it; `FRAMEPRESS_CURSOR` sets one for every render. |
 | `--force` | Replace an existing output. |
 
-`--debug` draws a crosshair on each click, `--probe` draws the cursor as a dot on its hotspot, and `--log run.json` writes the camera track. `examples/synthetic-desktop/make.mjs <dir>` writes a synthetic capture for testing, and `check-alignment.mjs` measures the cursor against the click points from a `--probe --log` run.
+`--debug` draws a crosshair on each click, `--probe` draws the cursor as a dot on its hotspot, and `--log run.json` writes the camera track. `examples/synthetic-desktop/make.mjs <dir> [--window]` writes a synthetic display or window capture for testing, and `check-alignment.mjs` measures the cursor against the click points from a `--probe --log` run.
 
 ### The recorder
 
@@ -140,9 +141,11 @@ framepress-capture displays
 framepress-capture record --out ./capture --duration 5
 ```
 
-Use `--display <id>` for a secondary display or `--window <title or bundle id>` for one app window, and keep that window's size and display scale fixed during the take. Omit `--duration` to record until Ctrl+C or SIGTERM.
+Use `--display <id>` for a secondary display or `--window <title or bundle id>` for one app window. A bundle ID picks that app's frontmost window. Omit `--duration` to record until Ctrl+C or SIGTERM.
 
-A capture folder holds a cursor-free HEVC `screen.mov`, `events.jsonl` and `meta.json`. Event times start at the first video frame. Coordinates are points from the top left of the captured display or window. Unknown cursor shapes are recorded as null.
+A window capture holds only that window: no wallpaper, menu bar, other windows or system shadow. `render` draws it with its own rounded corners and a soft shadow on the backdrop, so there is one background, like Screen Studio's window recordings. The window may move during the take: events stay relative to it and `window.jsonl` logs its frame. Keep its size fixed; the movie keeps the size it had at the first frame.
+
+A capture folder holds a cursor-free HEVC `screen.mov`, `events.jsonl` and `meta.json`, plus `window.jsonl` for window captures. Event times start at the first video frame. Coordinates are points from the top left of the captured display or window, at the time of the event; the cursor can leave a window, so window coordinates can be negative or past its size. `meta.json` has `source` (`display` or `window`); window captures add `window` (title, app, bundle ID), `corner_radius_points` and `corner_radius_source` (`measured` from the window's transparent corner, or `default` 10 pt). `window.jsonl` lines are `{t, x, y, w, h}` in global points, one at the start and one per change. Unknown cursor shapes are recorded as null.
 
 ## Takes
 

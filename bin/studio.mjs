@@ -80,6 +80,9 @@ function cornerFor(take, s0, H) {
   const k = CORNERS[take.corner ?? LOOK.corner] ?? CORNERS.measured, f = take.fit;
   const none = { radius: [0, 0], inset: [0, 0, 0, 0], squircle: 0 };
   if (take.backdrop === 'none') return none;
+  // A captured macOS window: its own corner radius in source points, plus half a point so
+  // the mask covers the anti-aliased edge the capture left over black.
+  if (take.windowRadius) { const r = (take.windowRadius + 0.5) * s0; return { ...none, radius: [r, r], squircle: 0 }; }
   if ((k.nest || k.hug) && f?.radii && f.gap) {
     const [tl, tr, br, bl] = f.radii, top = (tl + tr) / 2, bottom = (br + bl) / 2, g = f.gap;
     if (k.hug) return { ...none, radius: [top * s0, bottom * s0], inset: [g.l, g.t, g.r, g.b].map(v => v * s0) };
@@ -473,7 +476,7 @@ export async function createStudio(browser, take) {
   await page.evaluate(() => window.ready);
   if (errors.length) throw Error(`Compositor: ${errors.join('\n')}`);
   const P = take.parallax === undefined ? PARALLAX : take.parallax, over = P ? P.over : 1;
-  const shadow = LOOK.shadow.map(([x, y, b, a]) => [x * L.H, y * L.H, b * L.H, a * (preset.shadow ?? 1)]);
+  const shadow = (take.shadow ?? LOOK.shadow).map(([x, y, b, a]) => [x * L.H, y * L.H, b * L.H, a * (preset.shadow ?? 1)]);
   return {
     layout: L,
     // Page CSS point to composite point.

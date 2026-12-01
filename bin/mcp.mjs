@@ -108,10 +108,10 @@ tool('list_displays', {
 });
 
 tool('start_recording', {
-  description: 'Start native macOS screen capture. Stop with stop_recording to finish the movie and cursor log.',
+  description: 'Start native macOS capture of a display or of one app window. Window capture records only that window (no desktop, menu bar or shadow), which renders as a floating window on the backdrop. Stop with stop_recording to finish the movie and cursor log.',
   inputSchema: {
     display: z.number().int().min(0).max(0xffffffff).optional().describe('Display ID from list_displays. Defaults to the main display.'),
-    window: z.string().min(1).optional().describe('Visible window title or application bundle ID. Omit display when selecting a window.'),
+    window: z.string().min(1).optional().describe('Record only this window: a visible window title, or an application bundle ID such as com.apple.finder (its frontmost window). Omit display when selecting a window.'),
     fps: z.number().int().min(1).max(120).optional().describe('Video frame rate. Defaults to 60.'),
   },
   outputSchema: { recording_id: z.string(), dir: path },
@@ -158,14 +158,14 @@ tool('stop_recording', {
 });
 
 tool('render', {
-  description: 'Render a native recording directory to a styled MP4 with the Framepress compositor: backdrop, auto zoom on clicks, drawn cursor, motion blur. Needs Google Chrome.',
+  description: 'Render a native recording directory to a styled MP4 with the Framepress compositor: backdrop, auto zoom on clicks, drawn cursor, motion blur. Window captures render as a rounded window with a soft shadow on the backdrop, 9% padding. Needs Google Chrome.',
   inputSchema: {
     dir: path.describe('Capture directory from stop_recording (screen.mov, events.jsonl, meta.json).'),
     out: path.optional().describe('Output MP4 path. Defaults to render.mp4 in dir.'),
     look: z.string().regex(LOOK).optional().describe(`Backdrop: none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}. Defaults to ${VIDEO_LOOK}.`),
     zoom: z.number().min(1).max(MAX_ZOOM).optional().describe(`Auto zoom on clicks, 1 to ${MAX_ZOOM}. 1 disables zoom. Defaults to 1.75.`),
     parallax: z.union([z.number().min(0).max(1), z.literal('off')]).optional().describe('Ratio the backdrop follows the camera, 0 to 1, or off to pin it. Defaults to 0.5.'),
-    aspect: z.enum(ASPECTS).optional().describe('Output frame: 16:9 (1920x1080, default), 16:10, 4:5 or 1:1. Wide frames keep 8% padding.'),
+    aspect: z.enum(ASPECTS).optional().describe('Output frame: 16:9 (1920x1080, default), 16:10, 4:5 or 1:1. Wide frames keep 8% padding; window captures 9%.'),
     trim: z.string().regex(/^\d*\.?\d*:\d*\.?\d*$/).optional().describe('Seconds of the recording to keep as start:end, e.g. 1.5:9 or 2: for start only.'),
     cursor: path.optional().describe('PNG arrow image in a 360 px box with the tip at 60,120, mirrored. Defaults to FRAMEPRESS_CURSOR if set, else the built-in arrow.'),
     force: z.boolean().optional().describe('Replace an existing output file.'),

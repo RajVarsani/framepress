@@ -21,6 +21,12 @@ const ASPECTS = { '16:9': [1920, 1080], '16:10': [1920, 1200], '4:5': [1080, 135
 // Tall and square frames keep the studio pad.
 export const VIDEO_PAD = { '16:9': 0.08, '16:10': 0.08 };
 export const VIDEO_LOOK = 'acid-forest';
+// Window captures (meta.source "window"): Screen Studio window recordings keep 7.4 to 11%
+// of the short side on every side (three 720p exports: 53, 67 and 78 to 79 px), so 9%.
+// The window gets its own corner radius and a deeper shadow, like a macOS window on a desktop:
+// a tight contact shadow and a wide soft one. Layers are [dx, dy, sigma, alpha] of frame height.
+export const WINDOW_PAD = 0.09;
+export const WINDOW_SHADOW = [[0, 0.002, 0.003, 0.3], [0, 0.026, 0.045, 0.62]];
 const help = `framepress-video --in <capture dir> --out <file.mp4> [options]
   --look ${VIDEO_LOOK.padEnd(15)}Backdrop: none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}
   --corner measured      Window corner: ${Object.keys(CORNERS).join(', ')}
@@ -29,7 +35,8 @@ const help = `framepress-video --in <capture dir> --out <file.mp4> [options]
   --parallax 0.5         Backdrop follows the camera at this ratio; 'off' pins it
   --aspect 16:9          ${Object.keys(ASPECTS).join(' | ')}
   --pad 0.08             Padding around the recording, as a fraction of the short side
-                         (default 0.08 for 16:9 and 16:10, ${LOOK.pad} otherwise)
+                         (default 0.08 for 16:9 and 16:10, ${LOOK.pad} otherwise;
+                         window captures ${WINDOW_PAD})
   --trim a:b             Seconds of the recording to keep, e.g. 1.5:9 or 2:
   --cursor arrow.png     Arrow image (360 px box, tip at 60,120 mirrored, like the chrome arrow);
                          default FRAMEPRESS_CURSOR, else a built-in arrow
@@ -56,7 +63,9 @@ export function loadEvents(text, trimA = 0, trimB = Infinity) {
 }
 
 // Everything the rig needs from the event log, as functions of time in seconds.
-export function eventTrack(events, duration) {
+// bounds: {w, h} for window captures; presses outside the window still move the cursor but
+// never aim the camera (the backdrop has nothing to show).
+export function eventTrack(events, duration, bounds = null) {
   const pts = events.map(e => ({ t: e.t, x: e.x, y: e.y }));
   if (!pts.length) pts.push({ t: 0, x: 0, y: 0 });
   const idx = t => { let lo = 0, hi = pts.length - 1; if (t <= pts[0].t) return -1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (pts[m].t <= t) lo = m; else hi = m - 1; } return lo; };
@@ -113,9 +122,11 @@ export function eventTrack(events, duration) {
     return Math.hypot(end.x - s0.x, end.y - s0.y) > still ? Math.max(start, t - look) : t - noMoveLead;
   };
   const targets = [];
+  const inside = q => !bounds || (q.x >= 0 && q.y >= 0 && q.x <= bounds.w && q.y <= bounds.h);
   for (const p of presses) {
+    if (!inside(p.down)) continue;
     targets.push({ at: onsetBefore(p.a), to: { x: p.down.x, y: p.down.y }, kind: 'click', t: p.a });
-    if (p.up && Math.hypot(p.up.x - p.down.x, p.up.y - p.down.y) > TARGETS.drag) {
+    if (p.up && inside(p.up) && Math.hypot(p.up.x - p.down.x, p.up.y - p.down.y) > TARGETS.drag) {
       const first = events.find(e => e.t > p.a && e.t <= p.b && Math.hypot(e.x - p.down.x, e.y - p.down.y) > 2);
       targets.push({ at: first?.t ?? p.a, to: { x: p.up.x, y: p.up.y }, kind: 'drag', t: p.b });
     }
@@ -153,20 +164,21 @@ async function main() {
   const output = ASPECTS[v.aspect]; if (!output) throw Error(`Aspect must be one of ${Object.keys(ASPECTS).join(', ')}`);
   if (!(v.look === 'none' || v.look in BACKDROPS || /^#[0-9a-fA-F]{6}$/.test(v.look))) throw Error(`Unknown look. Use none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}`);
   if (!(v.corner in CORNERS)) throw Error(`Unknown corner. Use ${Object.keys(CORNERS).join(', ')}`);
-  const pad = v.pad === undefined ? VIDEO_PAD[v.aspect] ?? LOOK.pad : Number(v.pad);
-  if (!(pad >= 0 && pad < 0.4)) throw Error('Pad is a fraction of the short side from 0 to 0.4.');
+
   const zoom = Math.min(MAX_ZOOM, Number(v.zoom)), idle = Number(v.idle);
   if (!(zoom >= 1) || !(idle > 0)) throw Error('Zoom must be 1 or more and idle above 0.');
   const parallax = v.parallax === 'off' ? null : { ...PARALLAX, zoom: Number(v.parallax) };
   if (parallax && !(parallax.zoom >= 0 && parallax.zoom <= 1)) throw Error('Parallax is a ratio from 0 to 1, or off.');
   const meta = JSON.parse(await readFile(resolve(dir, 'meta.json'), 'utf8'));
   if (meta.version !== 1) throw Error(`Unsupported meta.json version ${meta.version}`);
-  const fps = meta.fps, dp = meta.display_points;
+  const fps = meta.fps, dp = meta.display_points, isWindow = meta.source === 'window';
+  const pad = v.pad === undefined ? (isWindow ? WINDOW_PAD : VIDEO_PAD[v.aspect] ?? LOOK.pad) : Number(v.pad);
+  if (!(pad >= 0 && pad < 0.4)) throw Error('Pad is a fraction of the short side from 0 to 0.4.');
   const [ta, tb] = (v.trim ?? '0:').split(':').map((x, i) => x === '' || x === undefined ? (i ? meta.duration_s : 0) : Number(x));
   if (!(ta >= 0 && tb > ta)) throw Error('Trim is a:b seconds with b after a.');
   const duration = Math.min(tb, meta.duration_s) - ta;
   const events = loadEvents(await readFile(resolve(dir, 'events.jsonl'), 'utf8'), ta, tb);
-  const track = eventTrack(events, duration);
+  const track = eventTrack(events, duration, isWindow ? dp : null);
   let exists = false; try { await access(out); exists = true; } catch {}
   if (exists && !v.force) throw Error(`${out} exists. Use --force to replace it.`);
   await mkdir(dirname(out), { recursive: true });
@@ -177,7 +189,8 @@ async function main() {
   const started = performance.now();
   try {
     browser = await chromium.launch({ headless: true, ...(v.browser || process.env.CHROME_PATH ? { executablePath: v.browser || process.env.CHROME_PATH } : { channel: 'chrome' }), args: ['--mute-audio'] });
-    const take = { output, width: dp.w, height: dp.h, backdrop: v.look, pad, corner: v.corner, parallax, cursor: cursor && resolve(cursor), cursorShapes: true, probe: v.probe, fit: null };
+    const take = { output, width: dp.w, height: dp.h, backdrop: v.look, pad, corner: v.corner, parallax, cursor: cursor && resolve(cursor), cursorShapes: true, probe: v.probe, fit: null,
+      ...(isWindow && { windowRadius: meta.corner_radius_points ?? 10, shadow: WINDOW_SHADOW }) };
     const studio = await createStudio(browser, take);
     const L = studio.layout;
     const log = [], probes = [];
@@ -189,7 +202,7 @@ async function main() {
       '-vf', `scale=${srcW}:-2:flags=lanczos`, '-r', String(fps), '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '2', 'pipe:1'], { stdio: ['ignore', 'pipe', 'inherit'] });
     encoder = spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-framerate', String(fps), '-i', 'pipe:0', '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-pix_fmt', 'yuv420p', '-r', String(fps), '-movflags', '+faststart', partial], { stdio: ['pipe', 'ignore', 'inherit'] });
     const encoded = new Promise((res, rej) => encoder.once('close', c => c === 0 ? res() : rej(Error(`Encoder exited ${c}`)))); encoded.catch(() => {});
-    console.log(`\n  ◈  FRAMEPRESS VIDEO\n  ${dir}\n  ${output.join(' × ')} / ${fps} fps / ${duration.toFixed(2)} s / source ${meta.width_px}×${meta.height_px} decoded at ${srcW} wide\n`);
+    console.log(`\n  ◈  FRAMEPRESS VIDEO\n  ${dir}\n  ${output.join(' × ')} / ${fps} fps / ${duration.toFixed(2)} s / ${isWindow ? `window ${dp.w}×${dp.h} pt, corner ${meta.corner_radius_points ?? 10} pt / ` : ''}source ${meta.width_px}×${meta.height_px} decoded at ${srcW} wide\n`);
     let frame = 0, ti = 0;
     const frames = Math.round(duration * fps);
     for await (const jpeg of jpegFrames(decoder.stdout)) {
