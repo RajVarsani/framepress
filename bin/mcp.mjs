@@ -168,10 +168,19 @@ tool('render', {
     aspect: z.enum(ASPECTS).optional().describe('Output frame: 16:9 (1920x1080, default), 16:10, 4:5 or 1:1. Wide frames keep 8% padding; window captures 9%.'),
     trim: z.string().regex(/^\d*\.?\d*:\d*\.?\d*$/).optional().describe('Seconds of the recording to keep as start:end, e.g. 1.5:9 or 2: for start only.'),
     cursor: path.optional().describe('PNG arrow image in a 360 px box with the tip at 60,120, mirrored. Defaults to FRAMEPRESS_CURSOR if set, else the built-in arrow.'),
+    sound: z.object({
+      on: z.boolean().optional().describe('Synthesized sound. Defaults to true: press and release clicks, key taps, scroll ticks and a faint whoosh on camera moves.'),
+      clicks: z.number().min(0).max(4).optional().describe('Click level, 1 default, 0 mutes.'),
+      keys: z.number().min(0).max(4).optional().describe('Key tap level, 1 default, 0 mutes.'),
+      scroll: z.number().min(0).max(4).optional().describe('Scroll tick level, 1 default, 0 mutes.'),
+      whoosh: z.number().min(0).max(4).optional().describe('Camera whoosh level, 1 default, 0 mutes.'),
+      music: z.string().optional().describe("Background bed: 'pad' for a generated one, or a path to an audio file the user owns. Off by default."),
+      music_level: z.number().min(0).max(4).optional().describe('Bed level, 1 default.'),
+    }).optional().describe('Sound options. Audio is AAC 48 kHz, normalized toward -18 LUFS with a limiter.'),
     force: z.boolean().optional().describe('Replace an existing output file.'),
   },
   outputSchema: { video_path: path },
-}, async ({ dir, out, look, zoom, parallax, aspect, trim, cursor, force }) => {
+}, async ({ dir, out, look, zoom, parallax, aspect, trim, cursor, sound, force }) => {
   const video_path = resolve(out ?? join(dir, 'render.mp4'));
   const args = [local('./studio-video.mjs'), '--in', resolve(dir), '--out', video_path];
   if (look !== undefined) args.push('--look', look);
@@ -180,6 +189,10 @@ tool('render', {
   if (aspect !== undefined) args.push('--aspect', aspect);
   if (trim !== undefined) args.push('--trim', trim);
   if (cursor !== undefined) args.push('--cursor', resolve(cursor));
+  if (sound?.on === false) args.push('--sound', 'off');
+  for (const [k, flag] of [['clicks', '--sound-clicks'], ['keys', '--sound-keys'], ['scroll', '--sound-scroll'], ['whoosh', '--sound-whoosh'], ['music_level', '--music-level']])
+    if (sound?.[k] !== undefined) args.push(flag, String(sound[k]));
+  if (sound?.music !== undefined) args.push('--music', sound.music === 'pad' ? 'pad' : resolve(sound.music));
   if (force) args.push('--force');
   await run(process.execPath, args, { maxBuffer: 16 << 20 });
   return { video_path };

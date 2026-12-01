@@ -14,6 +14,7 @@ import { resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BACKDROPS, CORNERS, LOOK, PARALLAX, createStudio } from './studio.mjs';
 import { MAX_ZOOM, createRig } from './camera.mjs';
+import { RATE, soundtrack, writeWav } from './sound.mjs';
 
 const ASPECTS = { '16:9': [1920, 1080], '16:10': [1920, 1200], '4:5': [1080, 1350], '1:1': [1080, 1080] };
 // Wide frames: Screen Studio's 1080p export keeps 8.0 to 8.3% of the height above and below
@@ -44,6 +45,14 @@ const help = `framepress-video --in <capture dir> --out <file.mp4> [options]
   --probe                Draw the cursor as a dot on its hotspot (alignment check)
   --log run.json         Write the camera log and per-frame track
   --browser /path        Chrome executable (or CHROME_PATH)
+  --sound on             Synthesized sound: clicks, key taps, scroll ticks, camera whoosh; off for silent
+  --sound-clicks 1       Level of press and release clicks (1 default, 0 mutes, up to 4)
+  --sound-keys 1         Level of key taps
+  --sound-scroll 1       Level of scroll ticks
+  --sound-whoosh 1       Level of the air whoosh on zooms and pans
+  --music <file|pad>     Background bed: an audio file you own, or 'pad' for a generated one;
+                         off by default
+  --music-level 1        Level of the bed
   --force                Replace an existing output`;
 
 // Drawn cursor: zero-phase smoothing of the event path (no lag), pinned to the exact
@@ -156,6 +165,8 @@ async function main() {
     in: { type: 'string' }, out: { type: 'string' }, look: { type: 'string', default: VIDEO_LOOK }, corner: { type: 'string', default: 'measured' },
     zoom: { type: 'string', default: '1.75' }, idle: { type: 'string', default: '0.45' }, parallax: { type: 'string', default: String(PARALLAX.zoom) },
     aspect: { type: 'string', default: '16:9' }, pad: { type: 'string' }, trim: { type: 'string' }, cursor: { type: 'string' }, debug: { type: 'boolean' }, probe: { type: 'boolean' },
+    sound: { type: 'string', default: 'on' }, 'sound-clicks': { type: 'string', default: '1' }, 'sound-keys': { type: 'string', default: '1' },
+    'sound-scroll': { type: 'string', default: '1' }, 'sound-whoosh': { type: 'string', default: '1' }, music: { type: 'string' }, 'music-level': { type: 'string', default: '1' },
     log: { type: 'string' }, browser: { type: 'string' }, force: { type: 'boolean' }, help: { type: 'boolean' },
   } });
   if (v.help || !v.in || !v.out) { console.log(help); process.exit(v.help ? 0 : 1); }
@@ -165,6 +176,11 @@ async function main() {
   if (!(v.look === 'none' || v.look in BACKDROPS || /^#[0-9a-fA-F]{6}$/.test(v.look))) throw Error(`Unknown look. Use none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}`);
   if (!(v.corner in CORNERS)) throw Error(`Unknown corner. Use ${Object.keys(CORNERS).join(', ')}`);
 
+  if (!['on', 'off'].includes(v.sound)) throw Error('Sound is on or off.');
+  const level = k => { const x = Number(v[k]); if (!(x >= 0 && x <= 4)) throw Error(`--${k} is a level from 0 to 4.`); return x; };
+  const sound = v.sound === 'on' && { clicks: level('sound-clicks'), keys: level('sound-keys'), scroll: level('sound-scroll'), whoosh: level('sound-whoosh'),
+    music: v.music && (v.music === 'pad' ? 'pad' : resolve(v.music)), musicLevel: level('music-level') };
+  if (sound?.music && sound.music !== 'pad') await access(sound.music).catch(() => { throw Error(`Music file not found: ${sound.music}`); });
   const zoom = Math.min(MAX_ZOOM, Number(v.zoom)), idle = Number(v.idle);
   if (!(zoom >= 1) || !(idle > 0)) throw Error('Zoom must be 1 or more and idle above 0.');
   const parallax = v.parallax === 'off' ? null : { ...PARALLAX, zoom: Number(v.parallax) };
@@ -184,7 +200,7 @@ async function main() {
   await mkdir(dirname(out), { recursive: true });
   const cursor = v.cursor ?? process.env.FRAMEPRESS_CURSOR;
 
-  const partial = `${out}.${process.pid}.partial.mp4`;
+  const partial = `${out}.${process.pid}.partial.mp4`, wav = `${out}.${process.pid}.partial.wav`, muxed = `${out}.${process.pid}.muxed.mp4`;
   let browser, decoder, encoder;
   const started = performance.now();
   try {
@@ -237,13 +253,26 @@ async function main() {
     encoder.stdin.end(); await encoded;
     if (!frame) throw Error('No frames decoded from screen.mov');
     for (const e of log.filter(e => e.cameraStart !== undefined)) console.log(`\n  f${String(e.frame).padStart(4)}  ${e.step}`);
-    if (v.log) await writeFile(resolve(v.log), JSON.stringify({ input: dir, fps, frames: frame, trim: [ta, ta + duration], layout: L, steps: log, track: rig.track, targets: track.targets, probes }) + '\n');
+    // Sound: synthesized against the output timeline (event times are already trim-shifted),
+    // then muxed with the video as AAC 48 kHz.
+    let audio = null;
+    if (sound) {
+      const st = await soundtrack({ events, duration, frames: frame, fps, track: rig.track, W: L.W, width: dp.w, opts: sound, ffmpeg });
+      await writeWav(wav, st.L, st.R);
+      const mux = spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-y', '-i', partial, '-i', wav, '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', String(RATE), '-movflags', '+faststart', muxed], { stdio: ['ignore', 'ignore', 'inherit'] });
+      const [code] = await once(mux, 'close'); if (code !== 0) throw Error(`Audio mux exited ${code}`);
+      await rename(muxed, partial);
+      audio = { cues: st.cues, ...st.stats };
+      const count = k => st.cues.filter(c => c.kind === k).length;
+      console.log(`\n  sound: ${count('click')} clicks, ${count('release')} releases, ${count('key')} keys, ${count('scroll')} scroll ticks${sound.whoosh ? ', whoosh' : ''}${sound.music ? `, music ${sound.music === 'pad' ? 'pad' : 'file'}` : ''} / ${st.stats.lufs} LUFS, peak ${st.stats.peak_dbfs} dBFS, limiter ${st.stats.limiter_db} dB`);
+    }
+    if (v.log) await writeFile(resolve(v.log), JSON.stringify({ input: dir, fps, frames: frame, trim: [ta, ta + duration], layout: L, steps: log, track: rig.track, targets: track.targets, probes, audio }) + '\n');
     await rename(partial, out);
     const el = (performance.now() - started) / 1000;
     console.log(`\n\n  ✓ ${out}\n  ${frame} frames · ${(frame / el).toFixed(1)} render fps · ${el.toFixed(1)}s elapsed\n`);
   } finally {
     decoder?.kill(); encoder?.kill(); await browser?.close().catch(() => {});
-    await rm(partial, { force: true });
+    await Promise.all([partial, wav, muxed].map(f => rm(f, { force: true })));
   }
 }
 
