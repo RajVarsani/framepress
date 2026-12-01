@@ -174,7 +174,7 @@ tool('render', {
       keys: z.number().min(0).max(4).optional().describe('Key tap level, 1 default, 0 mutes.'),
       scroll: z.number().min(0).max(4).optional().describe('Scroll tick level, 1 default, 0 mutes.'),
       whoosh: z.number().min(0).max(4).optional().describe('Camera whoosh level, 1 default, 0 mutes.'),
-      music: z.string().optional().describe("Background bed: 'pad' for a generated one, or a path to an audio file the user owns. Off by default."),
+      music: z.string().optional().describe("Background bed: 'soft-keys' (warm electric piano) or 'pad' for a generated one, or a path to an audio file the user owns. Off by default."),
       music_level: z.number().min(0).max(4).optional().describe('Bed level, 1 default.'),
     }).optional().describe('Sound options. Audio is AAC 48 kHz, normalized toward -18 LUFS with a limiter.'),
     force: z.boolean().optional().describe('Replace an existing output file.'),
@@ -192,7 +192,7 @@ tool('render', {
   if (sound?.on === false) args.push('--sound', 'off');
   for (const [k, flag] of [['clicks', '--sound-clicks'], ['keys', '--sound-keys'], ['scroll', '--sound-scroll'], ['whoosh', '--sound-whoosh'], ['music_level', '--music-level']])
     if (sound?.[k] !== undefined) args.push(flag, String(sound[k]));
-  if (sound?.music !== undefined) args.push('--music', sound.music === 'pad' ? 'pad' : resolve(sound.music));
+  if (sound?.music !== undefined) args.push('--music', ['pad', 'soft-keys'].includes(sound.music) ? sound.music : resolve(sound.music));
   if (force) args.push('--force');
   await run(process.execPath, args, { maxBuffer: 16 << 20 });
   return { video_path };

@@ -34,7 +34,7 @@ try {
   const win = await page.locator('#win').evaluate(e => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
   const off = WINDOW ? win : { x: 0, y: 0, w: W, h: H };
   const rect = sel => page.locator(sel).first().evaluate(e => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
-  const [invoice, archive, search, share, content] = await Promise.all(['#f6 .doc', '#archive', '#search', '#share', '#content'].map(rect));
+  const [invoice, archive, search, share, content] = await Promise.all(['[data-name="Invoice-Oct.pdf"] .doc', '#archive', '#search', '#share', '#content'].map(rect));
   const shape = (x, y, down) => {
     const hit = r => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
     return down ? 'arrow' : hit(search) ? 'ibeam' : hit(share) ? 'pointer' : 'arrow';

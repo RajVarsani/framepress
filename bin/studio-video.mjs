@@ -50,9 +50,10 @@ const help = `framepress-video --in <capture dir> --out <file.mp4> [options]
   --sound-keys 1         Level of key taps
   --sound-scroll 1       Level of scroll ticks
   --sound-whoosh 1       Level of the air whoosh on zooms and pans
-  --music <file|pad>     Background bed: an audio file you own, or 'pad' for a generated one;
-                         off by default
-  --music-level 1        Level of the bed
+  --music <file|soft-keys|pad>
+                         Background bed: an audio file you own, or a generated one ('soft-keys':
+                         warm electric piano, 'pad': plain chords); off by default
+  --music-level 1        Level of the bed (1 sits 14 LU under the effects)
   --force                Replace an existing output`;
 
 // Drawn cursor: zero-phase smoothing of the event path (no lag), pinned to the exact
@@ -179,8 +180,8 @@ async function main() {
   if (!['on', 'off'].includes(v.sound)) throw Error('Sound is on or off.');
   const level = k => { const x = Number(v[k]); if (!(x >= 0 && x <= 4)) throw Error(`--${k} is a level from 0 to 4.`); return x; };
   const sound = v.sound === 'on' && { clicks: level('sound-clicks'), keys: level('sound-keys'), scroll: level('sound-scroll'), whoosh: level('sound-whoosh'),
-    music: v.music && (v.music === 'pad' ? 'pad' : resolve(v.music)), musicLevel: level('music-level') };
-  if (sound?.music && sound.music !== 'pad') await access(sound.music).catch(() => { throw Error(`Music file not found: ${sound.music}`); });
+    music: v.music && (['pad', 'soft-keys'].includes(v.music) ? v.music : resolve(v.music)), musicLevel: level('music-level') };
+  if (sound?.music && !['pad', 'soft-keys'].includes(sound.music)) await access(sound.music).catch(() => { throw Error(`Music file not found: ${sound.music}`); });
   const zoom = Math.min(MAX_ZOOM, Number(v.zoom)), idle = Number(v.idle);
   if (!(zoom >= 1) || !(idle > 0)) throw Error('Zoom must be 1 or more and idle above 0.');
   const parallax = v.parallax === 'off' ? null : { ...PARALLAX, zoom: Number(v.parallax) };
@@ -264,7 +265,7 @@ async function main() {
       await rename(muxed, partial);
       audio = { cues: st.cues, ...st.stats };
       const count = k => st.cues.filter(c => c.kind === k).length;
-      console.log(`\n  sound: ${count('click')} clicks, ${count('release')} releases, ${count('key')} keys, ${count('scroll')} scroll ticks${sound.whoosh ? ', whoosh' : ''}${sound.music ? `, music ${sound.music === 'pad' ? 'pad' : 'file'}` : ''} / ${st.stats.lufs} LUFS, peak ${st.stats.peak_dbfs} dBFS, limiter ${st.stats.limiter_db} dB`);
+      console.log(`\n  sound: ${count('click')} clicks, ${count('release')} releases, ${count('key')} keys, ${count('scroll')} scroll ticks${sound.whoosh ? ', whoosh' : ''}${sound.music ? `, music ${['pad', 'soft-keys'].includes(sound.music) ? sound.music : 'file'} ${st.stats.music_vs_fx_lu} LU vs effects` : ''} / ${st.stats.lufs} LUFS, peak ${st.stats.peak_dbfs} dBFS, limiter ${st.stats.limiter_db} dB`);
     }
     if (v.log) await writeFile(resolve(v.log), JSON.stringify({ input: dir, fps, frames: frame, trim: [ta, ta + duration], layout: L, steps: log, track: rig.track, targets: track.targets, probes, audio }) + '\n');
     await rename(partial, out);

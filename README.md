@@ -129,8 +129,8 @@ framepress-video --in capture/ --out clip.mp4 --look acid-forest --trim 1.5:9
 | `--cursor` | Built-in arrow. A PNG arrow in a 360 px box with the tip at 60,120 replaces it; `FRAMEPRESS_CURSOR` sets one for every render. |
 | `--sound` | `on`; synthesized sound (below). `off` renders a silent MP4. |
 | `--sound-clicks`, `--sound-keys`, `--sound-scroll`, `--sound-whoosh` | `1` each; level of that layer, `0` mutes it, up to `4`. |
-| `--music` | Off. `pad` adds a generated soft chord bed; a file path adds your own track, looped and faded. Framepress ships no music. |
-| `--music-level` | `1`; level of the bed. |
+| `--music` | Off. `soft-keys` adds a generated warm electric piano bed (76 BPM, four-chord loop, soft bass, slow pad, light room); `pad` a plain chord bed; a file path adds your own track, looped and faded. Framepress ships no music. |
+| `--music-level` | `1`; level of the bed. At 1 the bed sits 14 LU under the effects' integrated loudness (about 17 dB under the loudest clicks), felt more than heard. |
 | `--force` | Replace an existing output. |
 
 #### Sound
@@ -145,7 +145,7 @@ Every sound is synthesized in `bin/sound.mjs` from the event log and the camera 
 | Whoosh | Band-passed brown noise whose level and pitch follow camera speed (zoom rate plus pan speed). |
 | Music | Optional, under the effects, 0.5 s fade in and 1 s fade out. |
 
-The mix is normalized toward -18 LUFS integrated (BS.1770 gating) under a lookahead limiter at -1.5 dBFS, and the limiter never takes more than 6 dB. Sparse clicks alone therefore land quieter, around -22 LUFS, instead of being crushed; with a music bed the target is reached. Audio is AAC 48 kHz stereo. `examples/synthetic-desktop/check-sound.mjs render.mp4 run.json [waveform.png]` decodes the audio back, finds onsets blind, matches them to the cues in a `--log` run, reports loudness and true peak, and draws a waveform with the cue times on top.
+The mix is normalized toward -18 LUFS integrated (BS.1770 gating) under a lookahead limiter at -1.5 dBFS, and the limiter never takes more than 6 dB. Sparse clicks alone therefore land quieter, around -22 LUFS, instead of being crushed. A quiet bed adds gated blocks and lowers the integrated figure further (about -26 LUFS on the synthetic demo); only a bed within about 10 LU of the effects reaches the target. Audio is AAC 48 kHz stereo. `examples/synthetic-desktop/check-sound.mjs render.mp4 run.json [waveform.png]` decodes the audio back, finds onsets blind, matches them to the cues in a `--log` run, reports loudness and true peak, and draws a waveform with the cue times on top.
 
 `--debug` draws a crosshair on each click, `--probe` draws the cursor as a dot on its hotspot, and `--log run.json` writes the camera track. `examples/synthetic-desktop/make.mjs <dir> [--window]` writes a synthetic display or window capture for testing, and `check-alignment.mjs` measures the cursor against the click points from a `--probe --log` run.
 

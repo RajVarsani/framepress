@@ -11,8 +11,10 @@
 // scroll: a tiny detent tick every SCROLL.step points of scroll travel, very quiet.
 // whoosh: band-passed noise whose level and centre follow camera speed (zoom rate and pan
 //   speed), low enough to feel rather than hear.
-// music: optional. 'pad' synthesizes a soft chord bed; any other value is a file decoded
-//   with ffmpeg, looped to length, faded and kept under the effects.
+// music: optional. 'soft-keys' synthesizes a warm electric piano bed (76 BPM, Fmaj9 Dm9
+//   Bbmaj9 Cadd9, soft bass, slow pad, light reverb); 'pad' a plain chord bed; any other value
+//   is a file decoded with ffmpeg and looped to length. The bed is faded in and out and set
+//   LEVELS.musicUnder dB under the effects' integrated loudness (times --music-level).
 import ffmpegPath from 'ffmpeg-static';
 import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
@@ -20,7 +22,7 @@ import { writeFile } from 'node:fs/promises';
 export const RATE = 48000;
 // Levels in dB before normalization, relative to each other. Clicks lead; keys sit under
 // them; scroll and whoosh are texture. The mix then goes to LOUDNESS.target.
-export const LEVELS = { click: 0, release: -7, key: -7, keyReturn: -19, scroll: -27, whoosh: -24, music: -8 };
+export const LEVELS = { click: 0, release: -7, key: -7, keyReturn: -19, scroll: -27, whoosh: -24, music: -8, musicUnder: -14 };
 export const LOUDNESS = { target: -18, ceiling: -1.5, maxReduction: 6, lookahead: 0.002, release: 0.02 };
 export const SCROLL = { step: 28 };
 
@@ -183,6 +185,88 @@ function pad(n, r) {
   return [biquad(L, 'lp', 1800, 0.7), biquad(R, 'lp', 1800, 0.7)];
 }
 
+
+const midi = m => 440 * 2 ** ((m - 69) / 12);
+
+// One electric piano note: a sine carrier phase-modulated by itself (the bark fades in
+// a quarter second), a quiet high tine on the attack, a soft 6 ms attack and a pitch
+// dependent decay. Mono, at most `len` seconds.
+function epNote(buf, s0, f, vel, r, len = 4.2) {
+  const n = Math.min(buf.length - s0, Math.round(len * RATE)), decay = 1.9 * (220 / f) ** 0.35, ph = r() * 6.283;
+  for (let i = 0; i < n; i++) {
+    const t = i / RATE, w = 2 * Math.PI * f * t + ph;
+    const idx = 0.15 + 0.85 * vel * Math.exp(-t / 0.22);
+    const env = Math.min(1, t / 0.006) * Math.exp(-t / decay) * (i > n - 2400 ? (n - i) / 2400 : 1);
+    buf[s0 + i] += vel * (Math.sin(w + idx * Math.sin(w)) * env + 0.07 * vel * Math.sin(7.02 * w) * Math.exp(-t / 0.04) * Math.min(1, t / 0.003));
+  }
+}
+
+// Freeverb-style room: eight damped combs into four allpasses, offset per channel.
+function reverb(x, spread) {
+  const sc = RATE / 44100, out = new Float32Array(x.length);
+  for (const d0 of [1557, 1617, 1491, 1422, 1277, 1356, 1188, 1116]) {
+    const d = Math.round((d0 + spread) * sc), line = new Float32Array(d); let k = 0, lp = 0;
+    for (let i = 0; i < x.length; i++) { const y = line[k]; lp = y * 0.6 + lp * 0.4; line[k] = x[i] + lp * 0.83; out[i] += y; k = (k + 1) % d; }
+  }
+  for (const d0 of [556, 441, 341, 225]) {
+    const d = Math.round((d0 + spread) * sc), line = new Float32Array(d); let k = 0;
+    for (let i = 0; i < out.length; i++) { const b = line[k], v = out[i]; line[k] = v + b * 0.5; out[i] = b - v; k = (k + 1) % d; }
+  }
+  return out;
+}
+
+// A soft electric piano bed: one chord per bar at 76 BPM, gently strummed, upper notes
+// struck again on beat 3, a sparse top-line note, a round sine bass and a slow filtered pad
+// under it, all through a light room. Sits low and warm: low-passed at 2.8 kHz.
+function softKeys(n, r) {
+  const beat = 60 / 76, bar = 4 * beat;
+  const prog = [
+    { bass: 41, keys: [57, 60, 64, 67], top: 72 }, // Fmaj9
+    { bass: 38, keys: [53, 57, 60, 64], top: 69 }, // Dm9
+    { bass: 46, keys: [57, 60, 62, 65], top: 74 }, // Bbmaj9 (no root in the hands)
+    { bass: 36, keys: [55, 60, 62, 64], top: 67 }, // Cadd9
+  ];
+  const ep = new Float32Array(n), epR = new Float32Array(n), padL = new Float32Array(n), padR = new Float32Array(n), bass = new Float32Array(n);
+  const at = t => Math.round(t * RATE);
+  for (let b = 0; b * bar * RATE < n; b++) {
+    const c = prog[b % prog.length], t0 = b * bar;
+    // Strum low to high, 28 to 40 ms apart, with a little velocity shape.
+    c.keys.forEach((m, i) => { const s = at(t0 + 0.012 + i * (0.028 + r() * 0.012)); if (s < n) epNote(i % 2 ? epR : ep, s, midi(m), 0.34 + 0.05 * i + r() * 0.05, r); });
+    c.keys.slice(2).forEach((m, i) => { const s = at(t0 + 2 * beat + i * 0.035); if (s < n) epNote(i % 2 ? ep : epR, s, midi(m), 0.2 + r() * 0.04, r, 3); });
+    const s = at(t0 + (b % 2 ? 3.5 : 1.5) * beat); if (s < n) epNote(b % 2 ? ep : epR, s, midi(c.top), 0.17, r, 3);
+    // Bass: a round sine with a little second harmonic, 30 ms attack.
+    const sb = at(t0), fb = midi(c.bass);
+    for (let i = 0; i < at(bar + 0.4) && sb + i < n; i++) { const t = i / RATE; bass[sb + i] += 0.38 * Math.min(1, t / 0.03) * Math.exp(-t / 1.6) * (Math.sin(2 * Math.PI * fb * t) + 0.18 * Math.sin(4 * Math.PI * fb * t)); }
+    // Pad: four voices of soft harmonics, slow swell over the bar.
+    const p0 = at(t0 - 0.6), p1 = Math.min(n, at(t0 + bar + 0.9));
+    for (const m of [c.bass + 12, ...c.keys.slice(0, 3)]) for (const [det, buf] of [[-0.003, padL], [0.003, padR]]) {
+      const f = midi(m) * (1 + det), ph = r() * 6.283;
+      for (let s2 = Math.max(0, p0); s2 < p1; s2++) {
+        const u = (s2 - p0) / (p1 - p0), env = Math.sin(Math.PI * u) ** 1.5, w = 2 * Math.PI * f * s2 / RATE + ph;
+        buf[s2] += 0.05 * env * (Math.sin(w) + 0.3 * Math.sin(2 * w) + 0.1 * Math.sin(3 * w));
+      }
+    }
+  }
+  biquad(padL, 'lp', 900, 0.6); biquad(padR, 'lp', 900, 0.6); biquad(bass, 'lp', 300, 0.7);
+  const L = new Float32Array(n), R = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    // Slow autopan on the piano (0.23 Hz), as a stage tremolo would, but gentle.
+    const a = 0.12 * Math.sin(2 * Math.PI * 0.23 * i / RATE);
+    L[i] = (ep[i] * 0.8 + epR[i] * 0.45) * (1 + a) + padL[i] + bass[i];
+    R[i] = (ep[i] * 0.45 + epR[i] * 0.8) * (1 - a) + padR[i] + bass[i];
+  }
+  for (const ch of [L, R]) { biquad(ch, 'lp', 2800, 0.6); biquad(ch, 'hp', 45, 0.7); }
+  // Reverb send: mids only, so the room never muddies the bass.
+  const send = new Float32Array(n); for (let i = 0; i < n; i++) send[i] = (L[i] + R[i]) * 0.5;
+  biquad(send, 'hp', 250, 0.7); biquad(send, 'lp', 4000, 0.7);
+  const wL = reverb(send, 0), wR = reverb(send, 23);
+  for (let i = 0; i < n; i++) { L[i] += wL[i] * 0.016; R[i] += wR[i] * 0.016; }
+  // Long fades: 1.5 s in, 2 s out, raised cosine.
+  const fin = 1.5 * RATE, fout = 2 * RATE;
+  for (let i = 0; i < n; i++) { const u = Math.min(1, i / fin, (n - 1 - i) / fout), g = 0.5 - 0.5 * Math.cos(Math.PI * Math.max(0, u)); L[i] *= g; R[i] *= g; }
+  return [L, R];
+}
+
 async function decodeMusic(file, n, ffmpeg) {
   const p = spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', file, '-vn', '-ac', '2', '-ar', String(RATE), '-f', 'f32le', 'pipe:1'], { stdio: ['ignore', 'pipe', 'inherit'] });
   const chunks = []; for await (const c of p.stdout) chunks.push(c);
@@ -248,12 +332,18 @@ export async function soundtrack({ events, duration, frames, fps, track, W, widt
     }
     if (c.kind === 'scroll' && opts.scroll) place(L, R, tickVoice(r), s, db(LEVELS.scroll) * opts.scroll * hum, c.pan);
   }
+  let musicUnder = null;
   if (opts.whoosh && track?.length) whoosh(L, R, cameraSpeed(track, fps, W, n), r, db(LEVELS.whoosh) * opts.whoosh);
   if (opts.music) {
-    const [mL, mR] = opts.music === 'pad' ? pad(n, r) : await decodeMusic(opts.music, n, ffmpeg);
+    const [mL, mR] = opts.music === 'soft-keys' ? softKeys(n, rng(seed + 101)) : opts.music === 'pad' ? pad(n, r) : await decodeMusic(opts.music, n, ffmpeg);
+    // Level: LEVELS.musicUnder dB under the effects' integrated loudness; with no effects,
+    // the old RMS rule. --music-level scales either.
+    const fx = loudness(L, R), ml = loudness(mL, mR);
     let rms = 0; for (let i = 0; i < n; i++) rms += mL[i] * mL[i] + mR[i] * mR[i]; rms = Math.sqrt(rms / (2 * n)) || 1;
-    const fin = 0.5 * RATE, fout = 1.0 * RATE, g = db(LEVELS.music) * (opts.musicLevel ?? 1) / rms * 0.25;
+    const g = (Number.isFinite(fx) && Number.isFinite(ml) ? db(fx + LEVELS.musicUnder - ml) : db(LEVELS.music) / rms * 0.25) * (opts.musicLevel ?? 1);
+    const fin = 0.5 * RATE, fout = 1.0 * RATE;
     for (let i = 0; i < n; i++) { const f = Math.min(1, i / fin, (n - i) / fout); L[i] += mL[i] * g * f; R[i] += mR[i] * g * f; }
+    if (Number.isFinite(fx) && Number.isFinite(ml)) musicUnder = +(20 * Math.log10(g) + ml - fx).toFixed(2);
   }
   // Normalize: gain to the target, but never ask the limiter for more than maxReduction.
   const before = loudness(L, R);
@@ -268,7 +358,7 @@ export async function soundtrack({ events, duration, frames, fps, track, W, widt
     measured = loudness(L, R);
   }
   let out = 0; for (let i = 0; i < n; i++) out = Math.max(out, Math.abs(L[i]), Math.abs(R[i]));
-  return { L, R, cues: [...cues, ...returns].sort((a, b) => a.t - b.t), stats: { lufs: +measured.toFixed(2), peak_dbfs: +(20 * Math.log10(out || 1e-9)).toFixed(2), gain_db: +gain.toFixed(2), limiter_db: +reduction.toFixed(2) } };
+  return { L, R, cues: [...cues, ...returns].sort((a, b) => a.t - b.t), stats: { lufs: +measured.toFixed(2), peak_dbfs: +(20 * Math.log10(out || 1e-9)).toFixed(2), gain_db: +gain.toFixed(2), limiter_db: +reduction.toFixed(2), music_vs_fx_lu: musicUnder } };
 }
 
 // 32-bit float stereo WAV.
