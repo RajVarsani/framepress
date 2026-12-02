@@ -34,7 +34,7 @@ async function captureBinary() {
   throw Error('Capture binary unavailable. In a Framepress checkout, run swift build -c release --package-path native.');
 }
 
-function launchRecording(binary, args) {
+function launchRecording(binary, args, duration) {
   const child = spawn(binary, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const lines = createInterface({ input: child.stderr });
   let diagnostics = '';
@@ -61,6 +61,8 @@ function launchRecording(binary, args) {
     ready,
     stop() {
       stopping ??= (async () => {
+        // A timed recording ends by itself: wait for it, with a margin, before stopping it early.
+        if (duration !== undefined && !closing) await Promise.race([closed, new Promise((done) => setTimeout(done, (duration + 30) * 1000))]);
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
         const timeout = setTimeout(() => child.kill('SIGKILL'), 20_000);
         try {
@@ -108,15 +110,16 @@ tool('list_displays', {
 });
 
 tool('start_recording', {
-  description: 'Start native macOS capture of a display or of one app window. Window capture records only that window (no desktop, menu bar or shadow), which renders as a floating window on the backdrop. Stop with stop_recording to finish the movie and cursor log.',
+  description: 'Start native macOS capture of a display or of one app window. Window capture records only that window (no desktop, menu bar or shadow), which renders as a floating window on the backdrop. Returns as soon as capture is running. With duration, the recording stops on its own after that many seconds; call stop_recording right away and it waits for the end and returns the folder. Without duration, call stop_recording when the user is done.',
   inputSchema: {
     display: z.number().int().min(0).max(0xffffffff).optional().describe('Display ID from list_displays. Defaults to the main display.'),
     window: z.string().min(1).optional().describe('Record only this window: a visible window title, or an application bundle ID such as com.apple.finder (its frontmost window). Omit display when selecting a window.'),
     fps: z.number().int().min(1).max(120).optional().describe('Video frame rate. Defaults to 60.'),
+    duration: z.number().positive().max(600).optional().describe('Seconds to record, then stop automatically. Use this for "record for 20 seconds". Omit to record until stop_recording.'),
   },
   outputSchema: { recording_id: z.string(), dir: path },
   annotations: { destructiveHint: false, openWorldHint: false },
-}, async ({ display, window, fps }) => {
+}, async ({ display, window, fps, duration }) => {
   if (display !== undefined && window !== undefined) throw Error('Choose either display or window.');
   const binary = await captureBinary();
   const recordingId = randomUUID();
@@ -126,21 +129,24 @@ tool('start_recording', {
   if (display !== undefined) args.push('--display', String(display));
   if (window !== undefined) args.push('--window', window);
   if (fps !== undefined) args.push('--fps', String(fps));
+  if (duration !== undefined) args.push('--duration', String(duration));
   if (closing) throw Error('The MCP session is closing.');
-  const recording = launchRecording(binary, args);
+  const recording = launchRecording(binary, args, duration);
   recordings.set(recordingId, { dir, recording });
   try {
     await recording.ready;
   } catch (error) {
     recordings.delete(recordingId);
     await rmdir(dir).catch(() => {});
+    const displays = await run(binary, ['displays']).then(({ stdout }) => JSON.parse(stdout), () => []);
+    if (!displays.length) throw Error(`${error.message} macOS reports no active displays: the screen is locked or asleep, or Screen Recording is not allowed for the app running this agent (System Settings > Privacy & Security > Screen & System Audio Recording).`);
     throw error;
   }
   return { recording_id: recordingId, dir };
 });
 
 tool('stop_recording', {
-  description: 'Stop a recording from this MCP session and wait for screen.mov, events.jsonl and meta.json.',
+  description: 'Stop a recording from this MCP session and wait for screen.mov, events.jsonl and meta.json. For a recording started with duration, this waits until that duration has elapsed instead of cutting it short.',
   inputSchema: { recording_id: z.string().min(1) },
   outputSchema: { dir: path, duration_s: z.number() },
   annotations: { destructiveHint: false, openWorldHint: false },

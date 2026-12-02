@@ -1,83 +1,24 @@
 # Framepress
 
-Export a WebGL page to a silent H.264 MP4, advancing the animation one frame at a time. Comes with three original shader studies. Ember is the default.
+Record your Mac's screen from an AI agent and get back a polished MP4: a backdrop, auto zoom and pan on clicks, a drawn cursor, motion blur and synthesized click sounds. A native ScreenCaptureKit recorder and a bundled MCP server do the work, so you can ask Claude Code or Codex to "record my screen for 20 seconds, then render it".
 
-On macOS, Framepress also records your screen and renders it with a studio look, driven by an agent over MCP. See [Screen recordings on macOS](#screen-recordings-on-macos).
+Framepress also exports WebGL pages and scripted web takes to MP4, frame by frame. See [Web takes and WebGL export](#web-takes-and-webgl-export).
 
-![Ember shader](media/ember.png)
-
-[Watch the six-second Ember render](media/ember.mp4)
-
-## Run
-
-Requires Node 22+ and installed Google Chrome. FFmpeg downloads automatically with the dependencies.
-
-```sh
-npx framepress --demo --out ember.mp4
-```
-
-Record your own local page:
-
-```sh
-npx framepress http://localhost:3000 --seconds 8 --fps 60 --out demo.mp4
-```
-
-Install globally if you prefer:
-
-```sh
-npm install -g framepress
-framepress --demo
-```
-
-## Develop locally
-
-```sh
-git clone https://github.com/RajVarsani/framepress.git
-cd framepress
-npm ci
-npm run demo
-```
-
-| Option | Default / behavior |
-| --- | --- |
-| `--demo` | Render a bundled shader study. No server required. |
-| `--style` | `ember`; also `indexed` and `phosphor`. Applies to `--demo`. |
-| `--out` | `demo.mp4`; existing files protected unless `--force`. |
-| `--seconds` | `6`; up to 600, rounded to whole frames. |
-| `--fps` | `60`; accepts 1–120. |
-| `--width`, `--height` | `1280`, `720`; even dimensions required. |
-| `--ready` | Wait for a visible CSS selector, e.g. `--ready canvas`. |
-| `--browser` | Chromium executable path. Also accepts `CHROME_PATH`. |
-
-For the MCP server from a checkout, use `node /absolute/path/to/framepress/bin/mcp.mjs` in place of `framepress-mcp`. It prefers a local SwiftPM build of the recorder over the bundled binary. To rebuild the bundled binary on Apple silicon:
-
-```sh
-swift build -c release --package-path native
-cp native/.build/release/framepress-capture native/bin/framepress-capture
-```
+Free and MIT licensed.
 
 ## Screen recordings on macOS
-
-Record your screen natively, then render it with the studio look: a backdrop, auto zoom and pan on clicks, a drawn cursor and motion blur. An agent drives it through the bundled MCP server.
 
 Requires macOS 14+, Apple silicon, Node 22+ and Google Chrome (the compositor renders in headless Chrome).
 
 ### 1. Install
 
 ```sh
-npm install -g framepress
+npm install -g framepress --allow-scripts=ffmpeg-static
 ```
 
-### 2. Grant permissions
+npm 11 skips dependency install scripts unless you allow them, and `ffmpeg-static` uses one to download FFmpeg. Without `--allow-scripts=ffmpeg-static` the install still works and Framepress uses `ffmpeg` from your PATH instead (`brew install ffmpeg`). `FFMPEG_BIN=/path/to/ffmpeg` overrides both. npm 10 and earlier run the download by default.
 
-In **System Settings → Privacy & Security**:
-
-- **Screen & System Audio Recording**: allow the app that runs your agent (Terminal, iTerm, Ghostty, the Codex app). macOS attributes the capture to that host app; if it asks about `framepress-capture` itself, allow that.
-- **Input Monitoring**: allow the same app. Without it, clicks, drags, scrolls and keys are not logged, so the camera has nothing to zoom on. The cursor path is still recorded.
-
-Quit and reopen the app after changing either setting. If `list_displays` returns an empty list, the display is asleep or Screen Recording is not granted.
-
-### 3. Add the MCP server
+### 2. Add the MCP server
 
 Claude Code:
 
@@ -91,26 +32,37 @@ Codex:
 codex mcp add framepress -- framepress-mcp
 ```
 
-Or in `~/.codex/config.toml`:
+### 3. Grant permissions
 
-```toml
-[mcp_servers.framepress]
-command = "framepress-mcp"
-```
+In **System Settings → Privacy & Security**:
+
+- **Screen & System Audio Recording**: allow the app that runs your agent (Terminal, iTerm, Ghostty, the Codex app). macOS attributes the capture to that host app; if it asks about `framepress-capture` itself, allow that.
+- **Input Monitoring**: allow the same app. Without it, clicks, drags, scrolls and keys are not logged, so the camera has nothing to zoom on. The cursor path is still recorded.
+
+Quit and reopen the app after changing either setting. If `list_displays` returns an empty list, the display is asleep or locked, or Screen Recording is not granted.
 
 ### 4. Ask
 
 > Record my screen for 20 seconds, then render it.
 
-The agent calls `start_recording`, waits, calls `stop_recording` and passes the capture folder to `render`. You get an MP4 path. Recordings go to a private temporary folder; `render` writes `render.mp4` there unless you name an output.
+The agent calls `start_recording` with `duration: 20`, then `stop_recording`, which waits for the recording to end, and passes the capture folder to `render`. You get an MP4 path. Recordings go to a private temporary folder; `render` writes `render.mp4` there unless you name an output.
+
+> Record the Finder window for 15 seconds and render it on the halftone look with the soft-keys music.
 
 | Tool | Purpose |
 | --- | --- |
 | `list_displays` | Active display IDs, sizes and origins. |
-| `start_recording` | Start capture. Optional `display`, `window` (title or bundle ID) or `fps` (default 60). Returns a recording ID and folder. |
-| `stop_recording` | Finish a recording from the same session. Returns the folder and duration. |
+| `start_recording` | Start capture. Optional `display`, `window` (title or bundle ID), `fps` (default 60) and `duration` (seconds, then it stops on its own). Returns a recording ID and folder. |
+| `stop_recording` | Finish a recording from the same session, or wait for a timed one to end. Returns the folder and duration. |
 | `render` | Render a capture folder to MP4. Optional `out`, `look`, `zoom`, `parallax`, `aspect`, `trim`, `cursor`, `sound` (`on`, `clicks`, `keys`, `scroll`, `whoosh`, `music`, `music_level`), `force`. |
 | `record_web_take` | Run a web take file (see Takes). Optional `out` and `log`. |
+
+Codex users can also add the server in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.framepress]
+command = "framepress-mcp"
+```
 
 ### Without an agent
 
@@ -165,15 +117,48 @@ A window capture holds only that window: no wallpaper, menu bar, other windows o
 
 A capture folder holds a cursor-free HEVC `screen.mov`, `events.jsonl` and `meta.json`, plus `window.jsonl` for window captures. Event times start at the first video frame. Coordinates are points from the top left of the captured display or window, at the time of the event; the cursor can leave a window, so window coordinates can be negative or past its size. `meta.json` has `source` (`display` or `window`); window captures add `window` (title, app, bundle ID), `corner_radius_points` and `corner_radius_source` (`measured` from the window's transparent corner, or `default` 10 pt). `window.jsonl` lines are `{t, x, y, w, h}` in global points, one at the start and one per change. Unknown cursor shapes are recorded as null.
 
-## Takes
+## Web takes and WebGL export
+
+Export a WebGL page to a silent H.264 MP4, advancing the animation one frame at a time. Comes with three original shader studies. Ember is the default.
+
+![Ember shader](media/ember.png)
+
+[Watch the six-second Ember render](media/ember.mp4)
+
+Requires Node 22+ and Google Chrome.
+
+```sh
+npx framepress --demo --out ember.mp4
+```
+
+Record your own local page:
+
+```sh
+npx framepress http://localhost:3000 --seconds 8 --fps 60 --out demo.mp4
+```
+
+| Option | Default / behavior |
+| --- | --- |
+| `--demo` | Render a bundled shader study. No server required. |
+| `--style` | `ember`; also `indexed` and `phosphor`. Applies to `--demo`. |
+| `--out` | `demo.mp4`; existing files protected unless `--force`. |
+| `--seconds` | `6`; up to 600, rounded to whole frames. |
+| `--fps` | `60`; accepts 1–120. |
+| `--width`, `--height` | `1280`, `720`; even dimensions required. |
+| `--ready` | Wait for a visible CSS selector, e.g. `--ready canvas`. |
+| `--browser` | Chromium executable path. Also accepts `CHROME_PATH`. |
+
+### Takes
 
 A take is a short script for recording a real page. Camera cues can wait for what the page shows, so a shot lands on the frame the state appears, however long the app takes to get there.
 
 ```sh
-npx framepress --take examples/time-circuits.take --log take.json --out take.mp4
+npx framepress --take shot.take --log take.json --out take.mp4
 ```
 
 ```
+open http://localhost:3000
+viewport 864x1080 scale 1.25
 type 21102015 on .keys button
 hold #accelerator
 wait until #message reads "Arrived"
@@ -193,7 +178,7 @@ camera on .glass pad 14 over 0.7s
 
 Steps run in order. A wait is checked every frame after the clock advances; when it passes, the next step starts on that same frame. `--log` writes each step's frame, plus a MutationObserver's independent frame for each wait. In take mode, CSS transitions and Web Animations also follow the virtual clock. `--seconds` becomes a safety limit (default 120). Steps act on the main frame only; iframes are not entered.
 
-## Frame control
+### Frame control
 
 Before loading the page, the recorder replaces main-window `requestAnimationFrame` and `performance.now()`. Every captured frame gets its output timestamp, independent of how long rendering takes. Frames stream into FFmpeg without creating a frame folder. The CLI reports measured rendering speed.
 
@@ -210,13 +195,29 @@ The hook may return a promise. It replaces animation callback stepping. Wait for
 
 CSS/Web Animations, native timers, Date, workers, video playback, audio and XR loops are outside the controlled clock. Network data and randomness are not seeded. This is a frame exporter for compatible scenes, not a universal browser-time simulator. Existing page cursors are captured; no pointer is injected.
 
-## Included art
+### Included art
 
 - **Ember:** warm luminous stipples, sparse engraved contours and bloom.
 - **Indexed:** quarter-resolution, four-colour ordered dithering.
 - **Phosphor:** green surface contours with a moving illumination pulse and bloom.
 
 Original ribbon geometry and shaders. Technical background: [Maxime Heckel's dithering and retro-shading article](https://blog.maximeheckel.com/posts/the-art-of-dithering-and-retro-shading-web/).
+
+## Develop locally
+
+```sh
+git clone https://github.com/RajVarsani/framepress.git
+cd framepress
+npm ci
+npm run demo
+```
+
+For the MCP server from a checkout, use `node /absolute/path/to/framepress/bin/mcp.mjs` in place of `framepress-mcp`. It prefers a local SwiftPM build of the recorder over the bundled binary. To rebuild the bundled binary on Apple silicon:
+
+```sh
+swift build -c release --package-path native
+cp native/.build/release/framepress-capture native/bin/framepress-capture
+```
 
 ## Licence
 

@@ -5,7 +5,7 @@
 // event path, every frame is 32 blurred subframes, and the backdrop moves with parallax.
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
-import ffmpeg from 'ffmpeg-static';
+import { ffmpegPath } from './ffmpeg.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { realpathSync } from 'node:fs';
@@ -201,6 +201,7 @@ async function main() {
   await mkdir(dirname(out), { recursive: true });
   const cursor = v.cursor ?? process.env.FRAMEPRESS_CURSOR;
 
+  const ffmpeg = ffmpegPath();
   const partial = `${out}.${process.pid}.partial.mp4`, wav = `${out}.${process.pid}.partial.wav`, muxed = `${out}.${process.pid}.muxed.mp4`;
   let browser, decoder, encoder;
   const started = performance.now();

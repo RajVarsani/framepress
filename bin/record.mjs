@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
-import ffmpeg from 'ffmpeg-static';
+import { ffmpegPath } from './ffmpeg.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { access, mkdir, rename, rm } from 'node:fs/promises';
@@ -61,6 +61,7 @@ try {
   const start = performance.now();
   const frames = Math.max(1, Math.round(seconds * fps));
   console.log(`\n  ◈  FRAMEPRESS\n  ${take ? take.output.join(' × ') : `${width} × ${height}`} / ${fps} fps / ${take ? `take ${v.take}` : `${frames} frames`}\n`);
+  const ffmpeg = ffmpegPath();
   browser = await chromium.launch({ headless: true, ...(v.browser || process.env.CHROME_PATH ? { executablePath: v.browser || process.env.CHROME_PATH } : { channel: 'chrome' }), args: ['--mute-audio'] });
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: take?.scale ?? 1 });
   const errors = [];

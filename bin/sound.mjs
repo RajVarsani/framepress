@@ -15,7 +15,7 @@
 //   Bbmaj9 Cadd9, soft bass, slow pad, light reverb); 'pad' a plain chord bed; any other value
 //   is a file decoded with ffmpeg and looped to length. The bed is faded in and out and set
 //   LEVELS.musicUnder dB under the effects' integrated loudness (times --music-level).
-import ffmpegPath from 'ffmpeg-static';
+import { ffmpegPath } from './ffmpeg.mjs';
 import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 
@@ -317,7 +317,7 @@ function limit(L, R, ceiling) {
 
 // Build the soundtrack. events: loaded (trim-shifted) events. track: rig.track (per frame
 // camera). opts: { clicks, keys, scroll, whoosh } gains (1 default, 0 mutes) and music.
-export async function soundtrack({ events, duration, frames, fps, track, W, width, opts, ffmpeg = ffmpegPath, seed = 1 }) {
+export async function soundtrack({ events, duration, frames, fps, track, W, width, opts, ffmpeg, seed = 1 }) {
   const n = Math.round(frames / fps * RATE), L = new Float32Array(n), R = new Float32Array(n), r = rng(seed);
   const cues = soundCues(events, duration, width), returns = [];
   for (const c of cues) {
@@ -335,7 +335,7 @@ export async function soundtrack({ events, duration, frames, fps, track, W, widt
   let musicUnder = null;
   if (opts.whoosh && track?.length) whoosh(L, R, cameraSpeed(track, fps, W, n), r, db(LEVELS.whoosh) * opts.whoosh);
   if (opts.music) {
-    const [mL, mR] = opts.music === 'soft-keys' ? softKeys(n, rng(seed + 101)) : opts.music === 'pad' ? pad(n, r) : await decodeMusic(opts.music, n, ffmpeg);
+    const [mL, mR] = opts.music === 'soft-keys' ? softKeys(n, rng(seed + 101)) : opts.music === 'pad' ? pad(n, r) : await decodeMusic(opts.music, n, ffmpeg ?? ffmpegPath());
     // Level: LEVELS.musicUnder dB under the effects' integrated loudness; with no effects,
     // the old RMS rule. --music-level scales either.
     const fx = loudness(L, R), ml = loudness(mL, mR);
