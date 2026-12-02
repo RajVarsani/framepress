@@ -1,6 +1,6 @@
 {
   "name": "framepress",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Frame-by-frame WebGL to MP4, and native macOS screen recordings rendered with a studio look over MCP.",
   "type": "module",
   "bin": {
@@ -12,6 +12,7 @@
     "bin",
     "assets",
     "examples",
+    "skills",
     "README.md",
     "LICENSE",
     "native/Package.swift",
@@ -22,7 +23,8 @@
     "node": ">=22"
   },
   "scripts": {
-    "demo": "node bin/record.mjs --demo --style ember --out ember.mp4"
+    "demo": "node bin/record.mjs --demo --style ember --out ember.mp4",
+    "measure-backdrops": "node scripts/measure-backdrops.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

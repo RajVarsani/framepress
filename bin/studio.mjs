@@ -3,41 +3,19 @@
 // second headless page; the recorded page itself is never transformed.
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { BACKDROPS } from './backdrops/presets.mjs';
+import { GRAIN_GLSL, seedOf } from './backdrops/grain.mjs';
+import { RECIPES_GLSL } from './backdrops/recipes.mjs';
+import { MAX_ZOOM } from './camera.mjs';
 
 // Default backdrop when a take names none: Raj picked the cutting mat (Nov 30).
 export const DEFAULT_BACKDROP = 'cutting-mat';
 
-// Named backdrops. A take picks one with `backdrop <name>`; `backdrop #rrggbb` is a flat ink.
+// Named backdrops live in backdrops/presets.mjs; `backdrop #rrggbb` is a flat ink.
 // mode: 0 brushed steel, 1 flat ink with dot screen, 2 grain, 3 riso, 4 cutting mat,
 // 5 river photo, 6 giant 88, 7 pegboard, 8 deep ink, 9 three stop gradient, 10 halftone,
-// 11 walnut, 12 sunburst. Colours are sRGB hex. shadow scales the drop shadow.
-export const BACKDROPS = {
-  steel: { mode: 0 },
-  cobalt: { mode: 1, bg: '#2f4fd6', shadow: .8 },
-  // 1. One deep ink, film grain, soft vignette.
-  'grain-terracotta': { mode: 2, bg: '#b5583b', grain: .07, shadow: .85 },
-  // 2. Two risograph inks on cream paper, stochastic screen, slight misregistration.
-  'riso-blue-orange': { mode: 3, bg: '#f1ebdd', a: '#2f6fc0', b: '#ff7a3d', grain: .03, shadow: .7 },
-  // 3. A green self-healing cutting mat with a printed grid and knife scores.
-  'cutting-mat': { mode: 4, bg: '#3c7a5e', a: '#f3e7b4', grain: .035, shadow: .9 },
-  // 4. Raj's River View lab, autumn dusk, blurred and darkened (assets/backdrops).
-  'river-dusk': { mode: 5, image: 'river-dusk.jpg', bg: '#000000', dim: .92, grain: .05, shadow: .9 },
-  // 5. A seven-segment 88 the size of the frame, peeking out around the window.
-  'giant-88': { mode: 6, bg: '#c9d2b0', a: '#8f9c72', grain: .04, shadow: .7 },
-  // 6. Tempered hardboard pegboard, the wall above a workbench.
-  pegboard: { mode: 7, bg: '#b88a5c', grain: .03, shadow: .85 },
-  // Made for desktop recordings: each one sits apart from a pink to purple macOS wallpaper.
-  // 7. One deep green ink, lit from above left, with film grain.
-  'deep-green': { mode: 8, bg: '#0e5a42', grain: .055, shadow: 1 },
-  // 8. Acid yellow through grass to forest, a grainy three stop gradient.
-  'acid-forest': { mode: 9, bg: '#e6ef4a', a: '#4f9a35', b: '#0d3523', grain: .07, shadow: .9 },
-  // 9. A coarse halftone screen in black on yellow stock, dots swelling toward the edges.
-  halftone: { mode: 10, bg: '#f1d93a', a: '#161512', grain: .03, shadow: .75 },
-  // 10. Oiled walnut veneer under a soft key light.
-  walnut: { mode: 11, bg: '#3a2113', a: '#7a4a2a', b: '#1a0d07', grain: .03, shadow: 1 },
-  // 11. A two tone sunburst radiating from behind the window.
-  sunburst: { mode: 12, bg: '#e2452c', a: '#a5261a', grain: .04, shadow: .9 },
-};
+// 11 walnut, 12 sunburst; 13 and up are recipes built from the grain generators.
+export { BACKDROPS };
 // Built-in cursors on a 360 box (the arrow box is 32 points): a plain arrow for recordings
 // without the chrome arrow, a pointing hand and an I-beam. hot is the hotspot in the 0..1 box.
 const svgUrl = body => `data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="360" height="360" viewBox="0 0 360 360">${body}</svg>`).toString('base64')}`;
@@ -104,19 +82,17 @@ export function layoutFor(take) {
 const vert = `#version 300 es
 in vec2 a; out vec2 v; void main(){ v = a; gl_Position = vec4(a * 2. - 1., 0, 1); }`;
 
-const sceneFrag = `#version 300 es
+// Bake pass: draws the backdrop once per render into an oversized texture (uBake, uBakeOver
+// times the frame, uBgCam.z texels per output pixel). The scene pass pans and zooms over it.
+const bakeFrag = `#version 300 es
 precision highp float;
-uniform vec2 uRes; uniform vec3 uCam; uniform vec4 uWin, uInset; uniform vec2 uRad; uniform float uSquircle, uPlain, uMode, uGrain, uDim, uOver; uniform vec3 uBgCam; uniform vec3 uBg, uA, uB;
-uniform vec4 uSh0, uSh1; uniform sampler2D uPage, uPrev, uImg; uniform vec2 uImgSize; uniform float uMix;
+uniform vec2 uRes, uBake; uniform float uMode, uDim, uOver, uSeed, uBakeOver; uniform vec3 uBgCam; uniform vec3 uBg, uA, uB, uC; uniform vec4 uP, uQ;
+uniform sampler2D uImg; uniform vec2 uImgSize;
 out vec4 o;
+`+GRAIN_GLSL+`
 float h21(vec2 p){ p = fract(p * vec2(233.34, 851.73)); p += dot(p, p + 23.45); return fract(p.x * p.y); }
 float vn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
   return mix(mix(h21(i), h21(i + vec2(1, 0)), f.x), mix(h21(i + vec2(0, 1)), h21(i + vec2(1, 1)), f.x), f.y); }
-// Rounded box with its own top and bottom radius; superellipse corners when uSquircle is set.
-float sdBox(vec2 p, vec2 b, vec2 rr){ float r = p.y < 0. ? rr.x : rr.y; vec2 q = abs(p) - b + r, m = max(q, 0.);
-  float l = uSquircle > .5 ? pow(pow(m.x, 5.) + pow(m.y, 5.), .2) : length(m);
-  return l + min(max(q.x, q.y), 0.) - r; }
-float erf_(float x){ float a = .147, x2 = x * x; return sign(x) * sqrt(1. - exp(-x2 * (1.2732 + a * x2) / (1. + a * x2))); }
 // Brushed stainless: long anisotropic streaks under a soft studio key light.
 vec3 backdrop(vec2 q){
   vec2 u = q / uRes.y;
@@ -304,6 +280,7 @@ vec3 burstBackdrop(vec2 q){
   vec3 col = mix(uBg, uA, ray);
   return col * vignette(q, .3) * (1. + (fbm(q / uRes.y * 5.) - .5) * .05);
 }
+`+RECIPES_GLSL+`
 vec3 backdropFor(vec2 q){
   if (uMode < .5) return pow(backdrop(q), vec3(1. / 2.2));
   if (uMode < 1.5) return flatBackdrop(q);
@@ -317,8 +294,26 @@ vec3 backdropFor(vec2 q){
   if (uMode < 9.5) return gradBackdrop(q);
   if (uMode < 10.5) return halftoneBackdrop(q);
   if (uMode < 11.5) return walnutBackdrop(q);
-  return burstBackdrop(q);
+  if (uMode < 12.5) return burstBackdrop(q);
+  return recipeFor(q);
 }
+void main(){
+  vec2 p = vec2(gl_FragCoord.x, uBake.y - gl_FragCoord.y);
+  o = vec4(clamp(backdropFor(uRes * .5 + (p - uBake * .5) / uBgCam.z), 0., 1.), 1);
+}`;
+
+const sceneFrag = `#version 300 es
+precision highp float;
+uniform vec2 uRes; uniform vec3 uCam; uniform vec4 uWin, uInset; uniform vec2 uRad; uniform float uSquircle, uPlain, uGrain, uGrainSize, uChroma, uSeed, uBakeOver; uniform vec3 uBgCam;
+uniform vec4 uSh0, uSh1; uniform sampler2D uPage, uPrev, uBakeTex; uniform float uMix;
+out vec4 o;
+`+GRAIN_GLSL+`
+// Rounded box with its own top and bottom radius; superellipse corners when uSquircle is set.
+float sdBox(vec2 p, vec2 b, vec2 rr){ float r = p.y < 0. ? rr.x : rr.y; vec2 q = abs(p) - b + r, m = max(q, 0.);
+  float l = uSquircle > .5 ? pow(pow(m.x, 5.) + pow(m.y, 5.), .2) : length(m);
+  return l + min(max(q.x, q.y), 0.) - r; }
+float erf_(float x){ float a = .147, x2 = x * x; return sign(x) * sqrt(1. - exp(-x2 * (1.2732 + a * x2) / (1. + a * x2))); }
+vec3 backdropFor(vec2 q){ vec2 uv = (q - uRes * .5) / (uRes * uBakeOver) + .5; return texture(uBakeTex, vec2(uv.x, 1. - uv.y)).rgb; }
 void main(){
   vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
   vec2 q = (p - uRes * .5) / uCam.z + uCam.xy;
@@ -327,7 +322,7 @@ void main(){
   vec2 c = uWin.xy + uWin.zw * .5 + (uInset.xy - uInset.zw) * .5, hb = uWin.zw * .5 - (uInset.xy + uInset.zw) * .5;
   vec3 col = uPlain > .5 ? vec3(1) : backdropFor((p - uRes * .5) / uBgCam.z + uBgCam.xy);
   // Film grain sits on the glass, not the scene: screen space, so it never scales with zoom.
-  col *= 1. + (h21(gl_FragCoord.xy * .913 + 17.) + h21(gl_FragCoord.yx * 1.37 + 3.) - 1.) * uGrain;
+  col *= 1. + filmGrain(gl_FragCoord.xy, uSeed + 31., uGrainSize * uRes.y / 1080., uChroma) * uGrain;
   if (uPlain < .5) {
     float sh = 0.;
     for (int i = 0; i < 2; i++) { vec4 S = i == 0 ? uSh0 : uSh1;
@@ -389,7 +384,7 @@ gl.getExtension('EXT_color_buffer_float');
 const sh=(t,s)=>{const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(x));return x};
 const prog=(v,f)=>{const p=gl.createProgram();gl.attachShader(p,sh(gl.VERTEX_SHADER,v));gl.attachShader(p,sh(gl.FRAGMENT_SHADER,f));gl.bindAttribLocation(p,0,'a');gl.linkProgram(p);
   const u={};const n=gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);for(let i=0;i<n;i++){const nm=gl.getActiveUniform(p,i).name;u[nm.replace('[0]','')]=gl.getUniformLocation(p,nm)}return{p,u}};
-const P={scene:prog(${JSON.stringify(vert)},${JSON.stringify(sceneFrag)}),cursor:prog(${JSON.stringify(cursorVert)},${JSON.stringify(cursorFrag)}),
+const P={bake:prog(${JSON.stringify(vert)},${JSON.stringify(bakeFrag)}),scene:prog(${JSON.stringify(vert)},${JSON.stringify(sceneFrag)}),cursor:prog(${JSON.stringify(cursorVert)},${JSON.stringify(cursorFrag)}),
   accum:prog(${JSON.stringify(vert)},${JSON.stringify(accumFrag)}),fin:prog(${JSON.stringify(vert)},${JSON.stringify(finalFrag)})};
 const buf=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,0,1,0,0,1,1,1]),gl.STATIC_DRAW);
 gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,2,gl.FLOAT,false,0,0);
@@ -408,7 +403,20 @@ const curDefault=Object.keys(CUR)[0];
 const imgTex=tex(true);let imgReady=null,imgSize=[1,1];
 if(BD.image){const im=new Image();im.src=BD.image;imgReady=im.decode().then(()=>{imgSize=[im.naturalWidth,im.naturalHeight];gl.bindTexture(gl.TEXTURE_2D,imgTex);
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,im);gl.generateMipmap(gl.TEXTURE_2D)})}
-window.ready=Promise.all([curReady,imgReady]);
+// The backdrop, drawn once into an oversized mipmapped texture, in strips so no single
+// draw runs long. BD.bake: {w, h, scale, over}.
+const bakeTex=tex(true);
+const bake=()=>{const B=BD.bake;gl.bindTexture(gl.TEXTURE_2D,bakeTex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,B.w,B.h,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  const f=gl.createFramebuffer();gl.bindFramebuffer(gl.FRAMEBUFFER,f);gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,bakeTex,0);
+  const u=P.bake.u;gl.useProgram(P.bake.p);gl.viewport(0,0,B.w,B.h);gl.disable(gl.BLEND);
+  gl.uniform2f(u.uRes,W,H);gl.uniform2f(u.uBake,B.w,B.h);gl.uniform3f(u.uBgCam,0,0,B.scale);gl.uniform1f(u.uOver,B.over);gl.uniform1f(u.uMode,BD.mode);
+  for(const k of ['uBg','uA','uB','uC'])if(u[k])gl.uniform3fv(u[k],BD[k.slice(1).toLowerCase()]);
+  if(u.uP)gl.uniform4fv(u.uP,BD.p);if(u.uQ)gl.uniform4fv(u.uQ,BD.q);gl.uniform1f(u.uSeed,BD.seed);if(u.uDim)gl.uniform1f(u.uDim,BD.dim);
+  gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,imgTex);gl.uniform1i(u.uImg,1);gl.uniform2fv(u.uImgSize,imgSize);gl.activeTexture(gl.TEXTURE0);
+  gl.enable(gl.SCISSOR_TEST);for(let y=0;y<B.h;y+=256){gl.scissor(0,y,B.w,256);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);gl.finish()}gl.disable(gl.SCISSOR_TEST);
+  gl.bindTexture(gl.TEXTURE_2D,bakeTex);gl.generateMipmap(gl.TEXTURE_2D);gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.deleteFramebuffer(f)};
+window.maxTexture=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+window.ready=Promise.all([curReady,imgReady]).then(()=>{if(!PLAIN)bake()});
 // keep: the current page becomes the previous one, for subframe blending of recordings.
 window.setPage=async(b64,keep)=>{if(keep)[pageTex,prevTex]=[prevTex,pageTex];const bin=Uint8Array.from(atob(b64),ch=>ch.charCodeAt(0));const bmp=await createImageBitmap(new Blob([bin],{type:'image/jpeg'}));
   gl.bindTexture(gl.TEXTURE_2D,pageTex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,bmp);gl.generateMipmap(gl.TEXTURE_2D);bmp.close()};
@@ -420,8 +428,8 @@ window.draw=f=>{
     gl.bindFramebuffer(gl.FRAMEBUFFER,sub.f);gl.disable(gl.BLEND);
     let u=P.scene.u;gl.useProgram(P.scene.p);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,pageTex);gl.uniform1i(u.uPage,0);
     gl.uniform2f(u.uRes,W,H);gl.uniform3f(u.uCam,s.cam.x,s.cam.y,s.cam.z);gl.uniform3f(u.uBgCam,s.bg.x,s.bg.y,s.bg.z);gl.uniform1f(u.uOver,f.over);gl.uniform4f(u.uWin,f.win.x,f.win.y,f.win.w,f.win.h);
-    gl.uniform2fv(u.uRad,f.corner.radius);gl.uniform4fv(u.uInset,f.corner.inset);gl.uniform1f(u.uSquircle,f.corner.squircle);gl.uniform1f(u.uPlain,PLAIN);gl.uniform1f(u.uMode,BD.mode);gl.uniform3fv(u.uBg,BD.bg);gl.uniform3fv(u.uA,BD.a);gl.uniform3fv(u.uB,BD.b);gl.uniform1f(u.uGrain,BD.grain);gl.uniform1f(u.uDim,BD.dim);
-    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,imgTex);gl.uniform1i(u.uImg,1);gl.uniform2fv(u.uImgSize,imgSize);gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,s.mix===undefined?pageTex:prevTex);gl.uniform1i(u.uPrev,2);gl.uniform1f(u.uMix,s.mix??1);
+    gl.uniform2fv(u.uRad,f.corner.radius);gl.uniform4fv(u.uInset,f.corner.inset);gl.uniform1f(u.uSquircle,f.corner.squircle);gl.uniform1f(u.uPlain,PLAIN);gl.uniform1f(u.uGrain,BD.grain);gl.uniform1f(u.uGrainSize,BD.grainSize);gl.uniform1f(u.uChroma,BD.chroma);gl.uniform1f(u.uSeed,BD.seed);gl.uniform1f(u.uBakeOver,BD.bake.over);
+    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,bakeTex);gl.uniform1i(u.uBakeTex,1);gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,s.mix===undefined?pageTex:prevTex);gl.uniform1i(u.uPrev,2);gl.uniform1f(u.uMix,s.mix??1);
     gl.activeTexture(gl.TEXTURE0);gl.uniform4fv(u.uSh0,f.shadow[0]);gl.uniform4fv(u.uSh1,f.shadow[1]);
     gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     if(s.cursor&&curDefault){u=P.cursor.u;gl.useProgram(P.cursor.p);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
@@ -458,6 +466,19 @@ export function backdropCam(cam, W, H, P, image = false) {
   return { x: center(cam.x, cam.panX ?? 0, W / 2), y: center(cam.y, cam.panY ?? 0, H / 2), z: zb };
 }
 
+// Bake texture size: the frame times `over` (the parallax overscan plus a margin), at as many
+// texels per output pixel as the deepest backdrop zoom needs, within the GPU's texture limit.
+export function bakeSize(W, H, P, maxTexture = 8192) {
+  const over = (P ? P.over : 1) + 0.05, zoom = P ? MAX_ZOOM ** P.zoom : MAX_ZOOM;
+  const scale = Math.min(zoom, maxTexture / (W * over), maxTexture / (H * over));
+  return { over, scale, w: Math.round(W * over * scale), h: Math.round(H * over * scale) };
+}
+export function backdropUniforms(preset, seed, bake, image = null) {
+  const p = [0, 0, 0, 0].map((v, i) => preset.p?.[i] ?? v), q = [0, 0, 0, 0].map((v, i) => preset.q?.[i] ?? v);
+  return { mode: preset.mode, image, grain: preset.grain ?? 0, grainSize: preset.grainSize ?? 1, chroma: preset.chroma ?? 0, dim: preset.dim ?? 1, seed: seed % 997, p, q, bake,
+    ...Object.fromEntries(['bg', 'a', 'b', 'c'].map(k => [k, hexRgb(preset[k] ?? '#000000')])) };
+}
+
 export async function createStudio(browser, take) {
   const L = layoutFor(take);
   // The take's cursor image is the arrow; recordings also get a hand and an I-beam.
@@ -471,11 +492,11 @@ export async function createStudio(browser, take) {
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   const preset = /^#/.test(take.backdrop) ? { mode: 1, bg: take.backdrop, shadow: .8 } : BACKDROPS[take.backdrop] ?? BACKDROPS[DEFAULT_BACKDROP];
   const image = preset.image && `data:image/jpeg;base64,${(await readFile(fileURLToPath(new URL(`../assets/backdrops/${preset.image}`, import.meta.url)))).toString('base64')}`;
-  const bd = { mode: preset.mode, image, grain: preset.grain ?? 0, dim: preset.dim ?? 1, ...Object.fromEntries(['bg', 'a', 'b'].map(k => [k, hexRgb(preset[k] ?? '#000000')])) };
+  const P = take.parallax === undefined ? PARALLAX : take.parallax, over = P ? P.over : 1;
+  const bd = backdropUniforms(preset, take.backdropSeed ?? seedOf(take.backdrop), bakeSize(L.W, L.H, P), image);
   await page.setContent(compositorPage(L.W, L.H, cursors, take.backdrop === 'none' ? 1 : 0, bd));
   await page.evaluate(() => window.ready);
   if (errors.length) throw Error(`Compositor: ${errors.join('\n')}`);
-  const P = take.parallax === undefined ? PARALLAX : take.parallax, over = P ? P.over : 1;
   const shadow = (take.shadow ?? LOOK.shadow).map(([x, y, b, a]) => [x * L.H, y * L.H, b * L.H, a * (preset.shadow ?? 1)]);
   return {
     layout: L,
@@ -484,7 +505,7 @@ export async function createStudio(browser, take) {
     // keepPrev: the last page stays bound as the previous frame (recordings).
     async render(pageJpeg, frame, keepPrev = false) {
       if (pageJpeg) await page.evaluate(([b64, keep]) => window.setPage(b64, keep), [pageJpeg, keepPrev]);
-      await page.evaluate(f => window.draw(f), { ...frame, subs: frame.subs.map(s => ({ ...s, bg: backdropCam(s.cam, L.W, L.H, P, !!image) })), win: L.win, corner: L.corner, shadow, over });
+      await page.evaluate(f => window.draw(f), { ...frame, subs: frame.subs.map(s => ({ ...s, bg: backdropCam(s.cam, L.W, L.H, P, true) })), win: L.win, corner: L.corner, shadow, over });
       if (errors.length) throw Error(`Compositor: ${errors.join('\n')}`);
       // Playwright's capture covers the whole output; a raw CDP clip came back cropped.
       return (await page.screenshot({ type: 'jpeg', quality: 97 })).toString('base64');

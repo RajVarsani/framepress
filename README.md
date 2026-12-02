@@ -54,7 +54,9 @@ The agent calls `start_recording` with `duration: 20`, then `stop_recording`, wh
 | `list_displays` | Active display IDs, sizes and origins. |
 | `start_recording` | Start capture. Optional `display`, `window` (title or bundle ID), `fps` (default 60) and `duration` (seconds, then it stops on its own). Returns a recording ID and folder. |
 | `stop_recording` | Finish a recording from the same session, or wait for a timed one to end. Returns the folder and duration. |
-| `render` | Render a capture folder to MP4. Optional `out`, `look`, `zoom`, `parallax`, `aspect`, `trim`, `cursor`, `sound` (`on`, `clicks`, `keys`, `scroll`, `whoosh`, `music`, `music_level`), `force`. |
+| `render` | Render a capture folder to MP4. Optional `out`, `look` (a preset or `auto`), `energy`, `seed`, `zoom`, `parallax`, `aspect`, `trim`, `cursor`, `sound` (`on`, `clicks`, `keys`, `scroll`, `whoosh`, `music`, `music_level`), `force`. |
+| `list_backdrops` | Every backdrop preset with family, energy, measured brightness, hues and what it suits. |
+| `preview_backdrops` | A labelled contact sheet PNG of one frame on the top auto candidates, or on named `looks`. |
 | `record_web_take` | Run a web take file (see Takes). Optional `out` and `log`. |
 
 Codex users can also add the server in `~/.codex/config.toml`:
@@ -64,6 +66,24 @@ Codex users can also add the server in `~/.codex/config.toml`:
 command = "framepress-mcp"
 ```
 
+### Backdrops
+
+![Forty backdrop presets on one Finder capture](docs/backdrops.jpg)
+
+Forty presets in six families: grainy gradients mixed in OKLab, print (halftone, riso, ordered dither, duotone screenprint), materials (cutting mat, walnut, cork, linoleum, anodised aluminium, concrete, graph paper, felt, pegboard), solid inks with grain and falloff, graphic (sunburst, giant type, stripes, checker, topographic lines) and dark ones. Each is built from five seeded generators in `bin/backdrops/grain.mjs` (film grain, riso plate, halftone and dither, grainy gradient, fabric) and drawn once per render into an oversized texture the camera pans across, so a backdrop costs one draw, not one per subframe.
+
+`--look auto` (MCP `look: "auto"`) samples twelve frames of the capture, measures the window's edge brightness, dominant hues, saturation, busyness and whether it is a dark-mode app, and scores every preset on luminance contrast with the window edge, hue opposition, energy and texture (busy content gets a calmer backdrop). The pick is deterministic and the render prints why:
+
+```
+auto look: mustard-oxide (gradient, medium). Window edge L 0.94, backdrop L 0.50 (contrast 0.44); content violet 255°, backdrop orange (150° apart); light UI, busyness 0.36 so energy medium; seed 1.
+```
+
+`--energy calm|medium|loud` overrides the energy, `--seed` varies the patterns and auto's choice among near ties. `--preview 8 --out sheet.png` writes a contact sheet of the top candidates instead of a video (`--preview all`, or `--preview halftone,walnut`). `--list-looks` prints the presets as JSON.
+
+### Directing a recording (skill for agents)
+
+[`skills/framepress-director/SKILL.md`](skills/framepress-director/SKILL.md) tells an agent how to direct a recording: auto or a hand pick, energy for the audience (loud for a launch post, calm for docs), aspect per platform, padding, zoom, music, and to check a preview sheet before the final render. Copy it into your agent's skills folder (for Claude Code, `~/.claude/skills/framepress-director/`); it also ships in the npm package.
+
 ### Without an agent
 
 ```sh
@@ -72,7 +92,9 @@ framepress-video --in capture/ --out clip.mp4 --look acid-forest --trim 1.5:9
 
 | Option | Default / behavior |
 | --- | --- |
-| `--look` | `acid-forest`; also `none`, `#rrggbb`, `deep-green`, `halftone`, `walnut`, `sunburst` and the older looks (`steel`, `cobalt`, `cutting-mat`, ...). |
+| `--look` | `acid-forest`; `auto`, `none`, `#rrggbb` or any preset (`--list-looks`). |
+| `--energy`, `--seed` | With `auto`: calm, medium or loud; and a whole-number seed for patterns and near ties. |
+| `--preview` | `8`, `all` or `a,b,c`: write a contact sheet PNG to `--out` instead of a video. |
 | `--zoom` | `1.75`; auto zoom on clicks, up to 2. `1` keeps the full frame. |
 | `--parallax` | `0.5`; how far the backdrop follows the camera, 0 to 1, or `off`. |
 | `--aspect` | `16:9` (1920 × 1080); also `16:10`, `4:5`, `1:1`. |

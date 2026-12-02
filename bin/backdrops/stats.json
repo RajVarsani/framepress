@@ -1,0 +1,318 @@
+{
+ "cutting-mat": {
+  "lum": 0.485,
+  "chroma": 0.068,
+  "hues": [
+   155
+  ],
+  "busy": 0.0332
+ },
+ "walnut": {
+  "lum": 0.25,
+  "chroma": 0.035,
+  "hues": [
+   45
+  ],
+  "busy": 0.0128
+ },
+ "pegboard": {
+  "lum": 0.544,
+  "chroma": 0.066,
+  "hues": [
+   55
+  ],
+  "busy": 0.082
+ },
+ "cork": {
+  "lum": 0.537,
+  "chroma": 0.075,
+  "hues": [
+   65
+  ],
+  "busy": 0.0583
+ },
+ "linoleum": {
+  "lum": 0.462,
+  "chroma": 0.07,
+  "hues": [
+   155
+  ],
+  "busy": 0.0143
+ },
+ "anodised-orange": {
+  "lum": 0.521,
+  "chroma": 0.126,
+  "hues": [
+   35
+  ],
+  "busy": 0.0091
+ },
+ "concrete": {
+  "lum": 0.611,
+  "chroma": 0.012,
+  "hues": [],
+  "busy": 0.0149
+ },
+ "graph-paper": {
+  "lum": 0.802,
+  "chroma": 0.018,
+  "hues": [],
+  "busy": 0.0166
+ },
+ "felt": {
+  "lum": 0.378,
+  "chroma": 0.057,
+  "hues": [
+   155
+  ],
+  "busy": 0.0151
+ },
+ "halftone": {
+  "lum": 0.767,
+  "chroma": 0.142,
+  "hues": [
+   95
+  ],
+  "busy": 0.2175
+ },
+ "halftone-red": {
+  "lum": 0.861,
+  "chroma": 0.042,
+  "hues": [
+   35
+  ],
+  "busy": 0.1421
+ },
+ "riso-blue-orange": {
+  "lum": 0.576,
+  "chroma": 0.137,
+  "hues": [
+   45,
+   245
+  ],
+  "busy": 0.0111
+ },
+ "riso-pink-green": {
+  "lum": 0.774,
+  "chroma": 0.089,
+  "hues": [
+   355,
+   155
+  ],
+  "busy": 0.0119
+ },
+ "riso-bands": {
+  "lum": 0.634,
+  "chroma": 0.087,
+  "hues": [
+   35,
+   275
+  ],
+  "busy": 0.0448
+ },
+ "dither-cobalt": {
+  "lum": 0.694,
+  "chroma": 0.074,
+  "hues": [
+   265
+  ],
+  "busy": 0.154
+ },
+ "dither-lime": {
+  "lum": 0.501,
+  "chroma": 0.088,
+  "hues": [
+   115
+  ],
+  "busy": 0.1943
+ },
+ "duotone": {
+  "lum": 0.841,
+  "chroma": 0.087,
+  "hues": [
+   85,
+   5
+  ],
+  "busy": 0.0569
+ },
+ "acid-forest": {
+  "lum": 0.646,
+  "chroma": 0.139,
+  "hues": [
+   125
+  ],
+  "busy": 0.0094
+ },
+ "tangerine-teal": {
+  "lum": 0.536,
+  "chroma": 0.089,
+  "hues": [
+   55,
+   175
+  ],
+  "busy": 0.0098
+ },
+ "clay-sage": {
+  "lum": 0.69,
+  "chroma": 0.044,
+  "hues": [
+   115
+  ],
+  "busy": 0.0072
+ },
+ "tomato-blush": {
+  "lum": 0.671,
+  "chroma": 0.128,
+  "hues": [
+   15
+  ],
+  "busy": 0.0113
+ },
+ "mustard-oxide": {
+  "lum": 0.499,
+  "chroma": 0.109,
+  "hues": [
+   45
+  ],
+  "busy": 0.0085
+ },
+ "lagoon-lime": {
+  "lum": 0.537,
+  "chroma": 0.093,
+  "hues": [
+   135,
+   175
+  ],
+  "busy": 0.0106
+ },
+ "peach-ink": {
+  "lum": 0.505,
+  "chroma": 0.1,
+  "hues": [
+   35
+  ],
+  "busy": 0.0093
+ },
+ "deep-green": {
+  "lum": 0.368,
+  "chroma": 0.07,
+  "hues": [
+   155
+  ],
+  "busy": 0.0043
+ },
+ "grain-terracotta": {
+  "lum": 0.492,
+  "chroma": 0.108,
+  "hues": [
+   35
+  ],
+  "busy": 0.0059
+ },
+ "cobalt": {
+  "lum": 0.485,
+  "chroma": 0.204,
+  "hues": [
+   255
+  ],
+  "busy": 0.0057
+ },
+ "safety-orange": {
+  "lum": 0.619,
+  "chroma": 0.157,
+  "hues": [
+   45
+  ],
+  "busy": 0.0072
+ },
+ "bone": {
+  "lum": 0.802,
+  "chroma": 0.018,
+  "hues": [],
+  "busy": 0.0085
+ },
+ "oxblood": {
+  "lum": 0.333,
+  "chroma": 0.096,
+  "hues": [
+   25
+  ],
+  "busy": 0.0041
+ },
+ "ink-black": {
+  "lum": 0.218,
+  "chroma": 0.003,
+  "hues": [],
+  "busy": 0.0024
+ },
+ "ink-ember": {
+  "lum": 0.283,
+  "chroma": 0.066,
+  "hues": [
+   25
+  ],
+  "busy": 0.0059
+ },
+ "sunburst": {
+  "lum": 0.466,
+  "chroma": 0.152,
+  "hues": [
+   25
+  ],
+  "busy": 0.0284
+ },
+ "giant-88": {
+  "lum": 0.771,
+  "chroma": 0.053,
+  "hues": [
+   115
+  ],
+  "busy": 0.0312
+ },
+ "candy-stripes": {
+  "lum": 0.678,
+  "chroma": 0.095,
+  "hues": [
+   35
+  ],
+  "busy": 0.0795
+ },
+ "checker": {
+  "lum": 0.626,
+  "chroma": 0.048,
+  "hues": [
+   145
+  ],
+  "busy": 0.1
+ },
+ "topo": {
+  "lum": 0.309,
+  "chroma": 0.046,
+  "hues": [
+   155
+  ],
+  "busy": 0.0487
+ },
+ "topo-paper": {
+  "lum": 0.818,
+  "chroma": 0.024,
+  "hues": [
+   55
+  ],
+  "busy": 0.0238
+ },
+ "steel": {
+  "lum": 0.44,
+  "chroma": 0.005,
+  "hues": [],
+  "busy": 0.0113
+ },
+ "river-dusk": {
+  "lum": 0.303,
+  "chroma": 0.037,
+  "hues": [
+   265
+  ],
+  "busy": 0.0098
+ }
+}
