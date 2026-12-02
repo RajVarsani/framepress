@@ -12,7 +12,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { BACKDROPS } from './studio.mjs';
-import { VIDEO_LOOK } from './studio-video.mjs';
+import { VIDEO_LOOK, listBackdrops } from './studio-video.mjs';
 import { MAX_ZOOM } from './camera.mjs';
 
 const run = promisify(execFile);
@@ -90,7 +90,8 @@ function tool(name, config, handler) {
 
 const path = z.string().min(1);
 const ASPECTS = ['16:9', '16:10', '4:5', '1:1'];
-const LOOK = new RegExp(`^(none|#[0-9a-fA-F]{6}|${Object.keys(BACKDROPS).join('|')})$`);
+const LOOK = new RegExp(`^(auto|none|#[0-9a-fA-F]{6}|${Object.keys(BACKDROPS).join('|')})$`);
+const ENERGY = z.enum(['calm', 'medium', 'loud']);
 const size = z.object({ w: z.number(), h: z.number() });
 const point = z.object({ x: z.number(), y: z.number() });
 
@@ -168,7 +169,9 @@ tool('render', {
   inputSchema: {
     dir: path.describe('Capture directory from stop_recording (screen.mov, events.jsonl, meta.json).'),
     out: path.optional().describe('Output MP4 path. Defaults to render.mp4 in dir.'),
-    look: z.string().regex(LOOK).optional().describe(`Backdrop: none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}. Defaults to ${VIDEO_LOOK}.`),
+    look: z.string().regex(LOOK).optional().describe(`Backdrop: auto (picked from the capture's colours, brightness and busyness), none, #rrggbb or a preset from list_backdrops. Defaults to ${VIDEO_LOOK}.`),
+    energy: ENERGY.optional().describe('With look auto: calm, medium or loud backdrop. Defaults from how busy the content is.'),
+    seed: z.number().int().min(0).optional().describe("Backdrop seed: varies the pattern and auto's pick among near ties."),
     zoom: z.number().min(1).max(MAX_ZOOM).optional().describe(`Auto zoom on clicks, 1 to ${MAX_ZOOM}. 1 disables zoom. Defaults to 1.75.`),
     parallax: z.union([z.number().min(0).max(1), z.literal('off')]).optional().describe('Ratio the backdrop follows the camera, 0 to 1, or off to pin it. Defaults to 0.5.'),
     aspect: z.enum(ASPECTS).optional().describe('Output frame: 16:9 (1920x1080, default), 16:10, 4:5 or 1:1. Wide frames keep 8% padding; window captures 9%.'),
@@ -185,11 +188,13 @@ tool('render', {
     }).optional().describe('Sound options. Audio is AAC 48 kHz, normalized toward -18 LUFS with a limiter.'),
     force: z.boolean().optional().describe('Replace an existing output file.'),
   },
-  outputSchema: { video_path: path },
-}, async ({ dir, out, look, zoom, parallax, aspect, trim, cursor, sound, force }) => {
+  outputSchema: { video_path: path, look: z.string().optional() },
+}, async ({ dir, out, look, energy, seed, zoom, parallax, aspect, trim, cursor, sound, force }) => {
   const video_path = resolve(out ?? join(dir, 'render.mp4'));
   const args = [local('./studio-video.mjs'), '--in', resolve(dir), '--out', video_path];
   if (look !== undefined) args.push('--look', look);
+  if (energy !== undefined) args.push('--energy', energy);
+  if (seed !== undefined) args.push('--seed', String(seed));
   if (zoom !== undefined) args.push('--zoom', String(zoom));
   if (parallax !== undefined) args.push('--parallax', String(parallax));
   if (aspect !== undefined) args.push('--aspect', aspect);
@@ -200,8 +205,40 @@ tool('render', {
     if (sound?.[k] !== undefined) args.push(flag, String(sound[k]));
   if (sound?.music !== undefined) args.push('--music', ['pad', 'soft-keys'].includes(sound.music) ? sound.music : resolve(sound.music));
   if (force) args.push('--force');
-  await run(process.execPath, args, { maxBuffer: 16 << 20 });
-  return { video_path };
+  const { stdout } = await run(process.execPath, args, { maxBuffer: 16 << 20 });
+  const auto = /auto look: .*/.exec(stdout)?.[0];
+  return { video_path, ...(auto && { look: auto }) };
+});
+
+tool('list_backdrops', {
+  description: 'List every backdrop preset with its family (gradient, print, material, solid, graphic, dark), energy (calm, medium, loud), measured brightness 0 to 1, dominant hues and the content it suits. Use it to pick a look by hand, or pass look auto to render.',
+  inputSchema: {},
+  outputSchema: { backdrops: z.array(z.object({ name: z.string(), family: z.string(), energy: z.string(), auto: z.boolean(), suits: z.array(z.string()),
+    brightness: z.number().optional(), chroma: z.number().optional(), hues: z.array(z.string()) })) },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+}, async () => ({ backdrops: await listBackdrops() }));
+
+tool('preview_backdrops', {
+  description: 'Render a contact sheet PNG: one frame of a capture on several backdrops, labelled, so you can compare looks before the full render. By default the top 8 auto candidates (at most two per family); or pass looks. Read the PNG before choosing. Needs Google Chrome.',
+  inputSchema: {
+    dir: path.describe('Capture directory (screen.mov, events.jsonl, meta.json).'),
+    out: path.optional().describe('Output PNG path. Defaults to backdrops.png in dir.'),
+    count: z.number().int().min(1).max(40).optional().describe('How many auto candidates. Defaults to 8.'),
+    looks: z.array(z.enum(Object.keys(BACKDROPS))).optional().describe('Specific presets to show instead of auto candidates.'),
+    energy: ENERGY.optional().describe('Rank candidates for this energy.'),
+    seed: z.number().int().min(0).optional(),
+    aspect: z.enum(ASPECTS).optional(),
+  },
+  outputSchema: { sheet_path: path, auto_pick: z.string() },
+  annotations: { readOnlyHint: false, openWorldHint: false },
+}, async ({ dir, out, count, looks, energy, seed, aspect }) => {
+  const sheet_path = resolve(out ?? join(dir, 'backdrops.png'));
+  const args = [local('./studio-video.mjs'), '--in', resolve(dir), '--out', sheet_path, '--force', '--preview', looks?.length ? looks.join(',') : String(count ?? 8)];
+  if (energy !== undefined) args.push('--energy', energy);
+  if (seed !== undefined) args.push('--seed', String(seed));
+  if (aspect !== undefined) args.push('--aspect', aspect);
+  const { stdout } = await run(process.execPath, args, { maxBuffer: 16 << 20 });
+  return { sheet_path, auto_pick: /auto look: .*/.exec(stdout)?.[0] ?? '' };
 });
 
 tool('record_web_take', {

@@ -13,6 +13,9 @@ import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises
 import { resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { BACKDROPS, CORNERS, LOOK, PARALLAX, createStudio } from './studio.mjs';
+import { ENERGIES, analyzeCapture, backdropStats, candidates, hueName, rankBackdrops } from './backdrops/auto.mjs';
+import { captureFrame, contactSheet, renderStill } from './backdrops/sheet.mjs';
+import { seedOf } from './backdrops/grain.mjs';
 import { MAX_ZOOM, createRig } from './camera.mjs';
 import { RATE, soundtrack, writeWav } from './sound.mjs';
 
@@ -29,7 +32,13 @@ export const VIDEO_LOOK = 'acid-forest';
 export const WINDOW_PAD = 0.09;
 export const WINDOW_SHADOW = [[0, 0.002, 0.003, 0.3], [0, 0.026, 0.045, 0.62]];
 const help = `framepress-video --in <capture dir> --out <file.mp4> [options]
-  --look ${VIDEO_LOOK.padEnd(15)}Backdrop: none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}
+  --look ${VIDEO_LOOK.padEnd(15)}Backdrop: auto, none, #rrggbb or a preset (--list-looks)
+  --energy calm|medium|loud
+                         With --look auto: how loud a backdrop to pick (default from content)
+  --seed 1               Backdrop seed: varies the pattern, and auto's pick among near ties
+  --preview 8|all|a,b    Write a contact sheet PNG (--out sheet.png) of the capture on the top
+                         8 auto candidates, every preset, or the named ones, instead of a video
+  --list-looks           Print the presets with their metadata as JSON
   --corner measured      Window corner: ${Object.keys(CORNERS).join(', ')}
   --zoom 1.75            Auto zoom on clicks (up to ${MAX_ZOOM})
   --idle 0.45            Seconds without activity before zooming out
@@ -148,6 +157,13 @@ export function eventTrack(events, duration, bounds = null) {
   return { rawAt, downAt, tipAt, shapeAt, targets, presses, activeIn };
 }
 
+// Every preset with its metadata and measured stats, for agents choosing by hand.
+export async function listBackdrops() {
+  const stats = await backdropStats();
+  return Object.entries(BACKDROPS).map(([name, p]) => ({ name, family: p.family, energy: p.energy, auto: p.auto !== false, suits: p.suits,
+    brightness: stats[name]?.lum, chroma: stats[name]?.chroma, hues: (stats[name]?.hues ?? []).map(hueName) }));
+}
+
 // JPEG frames from an ffmpeg pipe, one at a time.
 async function* jpegFrames(stream) {
   let buf = Buffer.alloc(0);
@@ -169,12 +185,18 @@ async function main() {
     sound: { type: 'string', default: 'on' }, 'sound-clicks': { type: 'string', default: '1' }, 'sound-keys': { type: 'string', default: '1' },
     'sound-scroll': { type: 'string', default: '1' }, 'sound-whoosh': { type: 'string', default: '1' }, music: { type: 'string' }, 'music-level': { type: 'string', default: '1' },
     log: { type: 'string' }, browser: { type: 'string' }, force: { type: 'boolean' }, help: { type: 'boolean' },
+    seed: { type: 'string' }, energy: { type: 'string' }, preview: { type: 'string' }, 'list-looks': { type: 'boolean' },
   } });
+  if (v['list-looks']) { console.log(JSON.stringify(await listBackdrops(), null, 1)); return; }
   if (v.help || !v.in || !v.out) { console.log(help); process.exit(v.help ? 0 : 1); }
   const dir = resolve(v.in), out = resolve(v.out);
-  if (!out.endsWith('.mp4')) throw Error('Output must end in .mp4');
+  if (!out.endsWith(v.preview ? '.png' : '.mp4')) throw Error(v.preview ? 'Preview output must end in .png' : 'Output must end in .mp4');
   const output = ASPECTS[v.aspect]; if (!output) throw Error(`Aspect must be one of ${Object.keys(ASPECTS).join(', ')}`);
-  if (!(v.look === 'none' || v.look in BACKDROPS || /^#[0-9a-fA-F]{6}$/.test(v.look))) throw Error(`Unknown look. Use none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}`);
+  if (!(v.look === 'none' || v.look === 'auto' || v.look in BACKDROPS || /^#[0-9a-fA-F]{6}$/.test(v.look))) throw Error(`Unknown look. Use auto, none, #rrggbb or ${Object.keys(BACKDROPS).join(', ')}`);
+  if (v.energy !== undefined && !ENERGIES.includes(v.energy)) throw Error(`Energy is ${ENERGIES.join(', ')}.`);
+  const seed = v.seed === undefined ? undefined : Number(v.seed);
+  if (seed !== undefined && !(Number.isInteger(seed) && seed >= 0)) throw Error('Seed is a whole number.');
+  if (v.preview !== undefined && !(v.preview === 'all' || Number(v.preview) >= 1 || v.preview.split(',').every(n => n in BACKDROPS))) throw Error('Preview is a count, all, or a comma list of presets.');
   if (!(v.corner in CORNERS)) throw Error(`Unknown corner. Use ${Object.keys(CORNERS).join(', ')}`);
 
   if (!['on', 'off'].includes(v.sound)) throw Error('Sound is on or off.');
@@ -200,15 +222,42 @@ async function main() {
   if (exists && !v.force) throw Error(`${out} exists. Use --force to replace it.`);
   await mkdir(dirname(out), { recursive: true });
   const cursor = v.cursor ?? process.env.FRAMEPRESS_CURSOR;
-
   const ffmpeg = ffmpegPath();
+  // Auto look: analyse the capture, rank the presets, log why.
+  let look = v.look, ranking = null;
+  if (look === 'auto' || v.preview) {
+    const content = await analyzeCapture(dir, ffmpeg, { trim: [ta, ta + duration] });
+    ranking = rankBackdrops(content, await backdropStats(), { energy: v.energy, seed: seed ?? 1 });
+    ranking.content = content;
+    if (look === 'auto') { look = ranking.name; console.log(`\n  ${ranking.reason}`); }
+  }
+  const takeFor = (backdrop, s = seed) => ({ output, width: dp.w, height: dp.h, backdrop, pad, corner: v.corner, parallax, cursor: cursor && resolve(cursor), cursorShapes: true, probe: v.probe, fit: null,
+    backdropSeed: s ?? seedOf(backdrop), ...(isWindow && { windowRadius: meta.corner_radius_points ?? 10, shadow: WINDOW_SHADOW }) });
+  if (v.preview) {
+    const names = v.preview === 'all' ? Object.keys(BACKDROPS) : /[a-z]/.test(v.preview) ? v.preview.split(',') : candidates(ranking.ranked, Number(v.preview)).map(r => r.name);
+    const score = Object.fromEntries(ranking.ranked.map((r, i) => [r.name, `#${i + 1} ${r.score}`]));
+    let browser;
+    try {
+      browser = await chromium.launch({ headless: true, ...(v.browser || process.env.CHROME_PATH ? { executablePath: v.browser || process.env.CHROME_PATH } : { channel: 'chrome' }), args: ['--mute-audio'] });
+      const frame = await captureFrame(dir, ffmpeg, ta + duration * 0.6);
+      const tiles = [];
+      for (const name of names) {
+        const p = BACKDROPS[name];
+        tiles.push({ image: await renderStill(browser, takeFor(name), frame), title: name, note: `${p.family} · ${p.energy} · ${score[name] ?? 'not in auto'}` });
+        process.stdout.write(`\r  ${tiles.length}/${names.length} ${name.padEnd(24)}`);
+      }
+      await contactSheet(browser, tiles, out, { cols: names.length > 16 ? 6 : names.length > 4 ? 4 : 2, tile: names.length > 16 ? 480 : names.length > 4 ? 640 : 960, title: `${dir.split('/').slice(-2).join('/')} · auto picks ${ranking.name}` });
+    } finally { await browser?.close().catch(() => {}); }
+    console.log(`\n  ✓ ${out}\n  ${ranking.reason}\n`);
+    return;
+  }
+
   const partial = `${out}.${process.pid}.partial.mp4`, wav = `${out}.${process.pid}.partial.wav`, muxed = `${out}.${process.pid}.muxed.mp4`;
   let browser, decoder, encoder;
   const started = performance.now();
   try {
     browser = await chromium.launch({ headless: true, ...(v.browser || process.env.CHROME_PATH ? { executablePath: v.browser || process.env.CHROME_PATH } : { channel: 'chrome' }), args: ['--mute-audio'] });
-    const take = { output, width: dp.w, height: dp.h, backdrop: v.look, pad, corner: v.corner, parallax, cursor: cursor && resolve(cursor), cursorShapes: true, probe: v.probe, fit: null,
-      ...(isWindow && { windowRadius: meta.corner_radius_points ?? 10, shadow: WINDOW_SHADOW }) };
+    const take = takeFor(look);
     const studio = await createStudio(browser, take);
     const L = studio.layout;
     const log = [], probes = [];
@@ -268,7 +317,7 @@ async function main() {
       const count = k => st.cues.filter(c => c.kind === k).length;
       console.log(`\n  sound: ${count('click')} clicks, ${count('release')} releases, ${count('key')} keys, ${count('scroll')} scroll ticks${sound.whoosh ? ', whoosh' : ''}${sound.music ? `, music ${['pad', 'soft-keys'].includes(sound.music) ? sound.music : 'file'} ${st.stats.music_vs_fx_lu} LU vs effects` : ''} / ${st.stats.lufs} LUFS, peak ${st.stats.peak_dbfs} dBFS, limiter ${st.stats.limiter_db} dB`);
     }
-    if (v.log) await writeFile(resolve(v.log), JSON.stringify({ input: dir, fps, frames: frame, trim: [ta, ta + duration], layout: L, steps: log, track: rig.track, targets: track.targets, probes, audio }) + '\n');
+    if (v.log) await writeFile(resolve(v.log), JSON.stringify({ input: dir, fps, look, ...(ranking && { auto: { reason: ranking.reason, content: ranking.content, ranked: ranking.ranked.slice(0, 8) } }), frames: frame, trim: [ta, ta + duration], layout: L, steps: log, track: rig.track, targets: track.targets, probes, audio }) + '\n');
     await rename(partial, out);
     const el = (performance.now() - started) / 1000;
     console.log(`\n\n  ✓ ${out}\n  ${frame} frames · ${(frame / el).toFixed(1)} render fps · ${el.toFixed(1)}s elapsed\n`);
