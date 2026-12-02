@@ -16,7 +16,7 @@ Requires macOS 14+, Apple silicon, Node 22+ and Google Chrome (the compositor re
 npm install -g framepress --allow-scripts=ffmpeg-static
 ```
 
-npm 11 skips dependency install scripts unless you allow them, and `ffmpeg-static` uses one to download FFmpeg. Without `--allow-scripts=ffmpeg-static` the install still works and Framepress uses `ffmpeg` from your PATH instead (`brew install ffmpeg`). `FFMPEG_BIN=/path/to/ffmpeg` overrides both. npm 10 and earlier run the download by default.
+`ffmpeg-static` downloads FFmpeg in an install script. npm 12 blocks dependency install scripts unless you allow them (npm 11 warns and still runs it). Without `--allow-scripts=ffmpeg-static` the install still works and Framepress uses `ffmpeg` from your PATH instead (`brew install ffmpeg`). `FFMPEG_BIN=/path/to/ffmpeg` overrides both. Older npm versions ignore the flag.
 
 ### 2. Add the MCP server
 

@@ -1,6 +1,6 @@
 // Finds an FFmpeg binary: FFMPEG_BIN, then the ffmpeg-static download, then ffmpeg on PATH
 // (plus the Homebrew prefixes, which GUI-launched agents often leave off PATH).
-// npm 11 skips ffmpeg-static's install script unless it is allowed, so the download can be missing.
+// npm 12 blocks ffmpeg-static's install script unless it is allowed, so the download can be missing.
 import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import ffmpegStatic from 'ffmpeg-static';
@@ -15,7 +15,7 @@ export function ffmpegPath() {
   found = candidates.find((p) => p && runnable(p));
   if (!found) throw Error([
     'FFmpeg not found. Framepress needs it to encode video. Any one of these fixes it:',
-    '  npm install -g framepress --allow-scripts=ffmpeg-static   (npm 11 skips the FFmpeg download without it)',
+    '  npm install -g framepress --allow-scripts=ffmpeg-static   (npm 12 blocks the FFmpeg download without it)',
     '  brew install ffmpeg                                         (or put any ffmpeg on PATH)',
     '  export FFMPEG_BIN=/path/to/ffmpeg',
   ].join('\n'));
